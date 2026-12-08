@@ -9,19 +9,32 @@ Tables:
   cache_stats      — periodic edge cache hit/miss counts (posted by experiment script)
 """
 import sqlite3
+from contextlib import contextmanager
+from collections.abc import Iterator
 from app.config import DB_PATH, DATA_DIR
 
 
-def get_connection() -> sqlite3.Connection:
+@contextmanager
+def get_connection() -> Iterator[sqlite3.Connection]:
     """
-    Return an open SQLite connection with row_factory for dict-like access.
-    WAL mode allows simultaneous reads from the dashboard while metrics are ingested.
+    Yield an SQLite connection and always close it afterward.
+
+    WAL mode allows simultaneous reads from the dashboard while metrics are
+    ingested. Explicitly closing is important on Windows, where an unclosed
+    connection can keep the database and its WAL files locked.
     """
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:

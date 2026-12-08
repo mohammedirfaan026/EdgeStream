@@ -35,7 +35,7 @@ def health_check():
 # ─── Video catalogue ──────────────────────────────────────────────────────────
 
 @router.get("/videos")
-def list_videos() -> list:
+def list_videos():
     """
     Return a list of all videos whose status is 'ready'.
     Used by the viewer index page to populate the catalogue.
@@ -55,7 +55,10 @@ def list_videos() -> list:
             d["resolutions"] = []
         result.append(d)
 
-    return result
+    return JSONResponse(
+        content=result,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
+    )
 
 
 @router.get("/videos/{video_id}")
@@ -98,7 +101,6 @@ def serve_master_playlist(video_id: str):
         media_type="application/vnd.apple.mpegurl",
         headers={
             "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": "*",
         },
     )
 
@@ -138,6 +140,5 @@ def serve_hls_file(video_id: str, filename: str):
         media_type=media_type,
         headers={
             "Cache-Control": cache,
-            "Access-Control-Allow-Origin": "*",
         },
     )

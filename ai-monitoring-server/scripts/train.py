@@ -12,6 +12,7 @@ Usage (from ai-monitoring-server/ directory):
 After running, call POST /predict/reload on the AI server
 to load the new model without restarting.
 """
+import argparse
 import sys
 import json
 from pathlib import Path
@@ -42,6 +43,17 @@ from app.prediction.baseline import predict_batch
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Train the buffering-risk model from collected playback telemetry."
+    )
+    parser.add_argument(
+        "--include-synthetic",
+        action="store_true",
+        help=("Include sessions created by generate_synthetic_data.py. Use only "
+              "to verify the pipeline or demonstrate the UI; do not report its "
+              "metrics as LAN experiment results."),
+    )
+    args = parser.parse_args()
     print("=" * 60)
     print("EdgeStream AI -- Model Training Script")
     print("=" * 60)
@@ -55,6 +67,19 @@ def main():
         print("       Run playback sessions first (Phase 6).")
         sys.exit(1)
 
+    synthetic_mask = df["session_id"].str.startswith("synth-", na=False)
+    synthetic_rows = int(synthetic_mask.sum())
+    if synthetic_rows and not args.include_synthetic:
+        df = df.loc[~synthetic_mask].copy()
+        print(f"      Excluded {synthetic_rows} synthetic rows.")
+        print("      Use --include-synthetic only to test the pipeline, not for results.")
+
+    if df.empty:
+        print("ERROR: No real playback data found after excluding synthetic sessions.")
+        print("       Run controlled LAN playback sessions, then train again.")
+        print("       For a UI-only dry run: python scripts/train.py --include-synthetic")
+        sys.exit(1)
+
     print(f"      Total rows:       {len(df)}")
     print(f"      Buffering labels: {df['label'].sum()} ({df['label'].mean()*100:.1f}%)")
     print(f"      Sessions:         {df['session_id'].nunique()}")
@@ -62,7 +87,8 @@ def main():
     if df['label'].sum() < 20:
         print("\nWARNING: Very few buffering events (<20).")
         print("         Collect more data with throttled network conditions.")
-        print("         Proceeding anyway -- results will not be reliable.\n")
+        print("         Stopping so an unreliable model is not deployed.\n")
+        sys.exit(1)
 
     # -- 2. Feature matrix ------------------------------------------------------
     print("\n[2/5] Preparing feature matrix...")

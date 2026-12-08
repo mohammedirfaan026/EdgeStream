@@ -48,7 +48,15 @@ def label_events_from_db() -> pd.DataFrame:
     if df.empty:
         return df
 
-    df["recorded_at"] = pd.to_datetime(df["recorded_at"])
+    # SQLite's datetime('now') uses ``YYYY-MM-DD HH:MM:SS``, while browser
+    # telemetry and the synthetic-data helper use ISO-8601 timestamps.  Pandas
+    # 2.x infers one format for the whole column by default, so mixed valid
+    # formats would otherwise make training fail.  Normalise every timestamp
+    # to UTC before calculating the look-ahead window.
+    df["recorded_at"] = pd.to_datetime(
+        df["recorded_at"], format="mixed", utc=True, errors="coerce"
+    )
+    df = df.dropna(subset=["recorded_at"])
 
     # ── Compute buffer_trend per session ──────────────────────────────────────
     df = df.sort_values(["session_id", "recorded_at"])

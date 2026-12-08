@@ -13,11 +13,12 @@ Workflow:
 """
 import asyncio
 import json
+import os
 import subprocess
 import shutil
 from pathlib import Path
 
-from app.config import FFMPEG_BIN, SEGMENT_DURATION, RESOLUTIONS, PROCESSED_DIR
+from app.config import FFMPEG_BIN, FFPROBE_BIN, SEGMENT_DURATION, RESOLUTIONS, PROCESSED_DIR
 from app.database import get_connection
 
 
@@ -35,77 +36,96 @@ async def transcode_video(video_id: str, job_id: str, source_path: Path) -> None
 # ─── Internal helpers ──────────────────────────────────────────────────────────
 
 def _run_ffmpeg_blocking(video_id: str, job_id: str, source_path: Path) -> None:
-    """
-    Blocking FFmpeg pipeline — runs in a worker thread.
-
-    Steps:
-      1. Create output directory.
-      2. Probe duration.
-      3. Transcode each resolution.
-      4. Write master playlist.
-      5. Update DB to 'ready' or 'failed'.
-    """
+    """Transcode to a private staging directory and publish only validated output."""
     out_dir = PROCESSED_DIR / video_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+    work_dir = PROCESSED_DIR / f".{video_id}.processing-{job_id}"
     _update_job(job_id, "processing", 5)
 
-    # ── Step 1: Probe duration ─────────────────────────────────────────────────
-    duration_s = _probe_duration(source_path)
+    try:
+        if out_dir.exists():
+            raise FileExistsError(f"Published output already exists for video {video_id}.")
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+        work_dir.mkdir(parents=True)
 
-    # ── Step 2: Transcode each resolution ─────────────────────────────────────
-    completed_variants = []  # list of (label, width, height, bitrate_kbps)
+        duration_s = _probe_duration(source_path)
+        if duration_s is None:
+            raise ValueError("Upload is not a readable video with a valid duration.")
+        completed_variants = []
+        for i, (label, width, height, bitrate_kbps) in enumerate(RESOLUTIONS):
+            seg_pattern = str(work_dir / f"seg_%05d_{label}.ts")
+            playlist_out = str(work_dir / f"{label}.m3u8")
+            cmd = [
+                FFMPEG_BIN, "-y", "-i", str(source_path),
+                "-vf", f"scale={width}:{height}",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+                "-b:v", f"{bitrate_kbps}k", "-c:a", "aac", "-b:a", "128k",
+                "-hls_time", str(SEGMENT_DURATION), "-hls_playlist_type", "vod",
+                "-hls_segment_filename", seg_pattern, playlist_out,
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr[-2000:] or f"FFmpeg failed for {label}.")
 
-    for i, (label, width, height, bitrate_kbps) in enumerate(RESOLUTIONS):
-        seg_pattern  = str(out_dir / f"seg_%05d_{label}.ts")
-        playlist_out = str(out_dir / f"{label}.m3u8")
+            _validate_media_playlist(work_dir, f"{label}.m3u8")
+            completed_variants.append((label, width, height, bitrate_kbps))
+            progress = 5 + int(((i + 1) / len(RESOLUTIONS)) * 85)
+            _update_job(job_id, "processing", progress)
 
-        cmd = [
-            FFMPEG_BIN,
-            "-y",                            # overwrite if exists
-            "-i", str(source_path),          # input file
-            "-vf", f"scale={width}:{height}",
-            "-c:v", "libx264",
-            "-preset", "fast",               # fast encode, reasonable quality
-            "-crf", "23",                    # constant rate factor
-            "-b:v", f"{bitrate_kbps}k",      # target video bitrate
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-hls_time", str(SEGMENT_DURATION),
-            "-hls_playlist_type", "vod",     # VOD: complete playlist written at end
-            "-hls_segment_filename", seg_pattern,
-            playlist_out,
-        ]
+        _write_master_playlist(work_dir / "master.m3u8", completed_variants)
+        _validate_master_playlist(work_dir)
+        os.replace(work_dir, out_dir)
 
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        _update_video_status(
+            video_id,
+            status="ready",
+            hls_path=str(out_dir),
+            resolutions=[variant[0] for variant in completed_variants],
+            duration_s=duration_s,
+        )
+        _update_job(job_id, "ready", 100)
+    except Exception as exc:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        _update_job(job_id, "failed", 0, str(exc)[-2000:])
+        _update_video_status(video_id, "failed", None, [])
 
-        if result.returncode != 0:
-            # FFmpeg failed — record error and stop processing
-            error_msg = result.stderr[-2000:]  # keep last 2000 chars
-            _update_job(job_id, "failed", 0, error_msg)
-            _update_video_status(video_id, "failed", None, [])
-            return
 
-        completed_variants.append((label, width, height, bitrate_kbps))
+def _validate_media_playlist(directory: Path, playlist_name: str) -> None:
+    """Reject partial or malformed FFmpeg output before it can be published."""
+    playlist = directory / playlist_name
+    if not playlist.is_file() or playlist.stat().st_size == 0:
+        raise ValueError(f"Missing or empty HLS playlist: {playlist_name}")
 
-        # Update progress proportionally: 5% (probe) + 85% (encode) = 90% at end
-        progress = 5 + int(((i + 1) / len(RESOLUTIONS)) * 85)
-        _update_job(job_id, "processing", progress)
+    lines = [line.strip() for line in playlist.read_text(encoding="utf-8").splitlines()]
+    if not lines or lines[0] != "#EXTM3U" or "#EXT-X-ENDLIST" not in lines:
+        raise ValueError(f"Incomplete HLS VOD playlist: {playlist_name}")
 
-    # ── Step 3: Write master HLS playlist ─────────────────────────────────────
-    master_path = out_dir / "master.m3u8"
-    _write_master_playlist(master_path, completed_variants)
+    segments = [line for line in lines if line and not line.startswith("#")]
+    if not segments:
+        raise ValueError(f"HLS playlist has no segments: {playlist_name}")
+    for segment in segments:
+        segment_path = (directory / segment).resolve()
+        if (segment_path.parent != directory.resolve() or not segment_path.is_file()
+                or segment_path.stat().st_size == 0):
+            raise ValueError(f"Missing or invalid HLS segment in {playlist_name}: {segment}")
 
-    # ── Step 4: Mark as complete ───────────────────────────────────────────────
-    _update_job(job_id, "ready", 100)
-    _update_video_status(
-        video_id,
-        status="ready",
-        hls_path=str(out_dir),
-        resolutions=[v[0] for v in completed_variants],
-        duration_s=duration_s,
-    )
 
+def _validate_master_playlist(directory: Path) -> None:
+    """Ensure the master playlist points to existing rendition playlists."""
+    master = directory / "master.m3u8"
+    if not master.is_file() or master.stat().st_size == 0:
+        raise ValueError("Missing or empty master HLS playlist.")
+    lines = [line.strip() for line in master.read_text(encoding="utf-8").splitlines()]
+    if not lines or lines[0] != "#EXTM3U":
+        raise ValueError("Invalid master HLS playlist header.")
+
+    variants = [line for line in lines if line.endswith(".m3u8")]
+    if not variants:
+        raise ValueError("Master HLS playlist contains no variants.")
+    for variant in variants:
+        variant_path = (directory / variant).resolve()
+        if variant_path.parent != directory.resolve() or not variant_path.is_file():
+            raise ValueError(f"Missing or invalid HLS variant playlist: {variant}")
 
 def _probe_duration(source_path: Path) -> float | None:
     """
@@ -113,16 +133,18 @@ def _probe_duration(source_path: Path) -> float | None:
     Returns None if probing fails (non-fatal; duration stored as NULL).
     """
     probe_cmd = [
-        FFMPEG_BIN.replace("ffmpeg", "ffprobe"),
+        FFPROBE_BIN,
         "-v", "quiet",
         "-print_format", "json",
-        "-show_format",
+        "-show_format", "-show_streams",
         str(source_path),
     ]
     try:
         result = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=30)
         if result.returncode == 0:
             info = json.loads(result.stdout)
+            if not any(stream.get("codec_type") == "video" for stream in info.get("streams", [])):
+                return None
             return float(info.get("format", {}).get("duration", 0)) or None
     except Exception:
         pass

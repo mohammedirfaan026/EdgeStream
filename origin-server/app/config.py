@@ -21,13 +21,14 @@ ORIGIN_HOST = "0.0.0.0"   # bind to all interfaces so LAN can reach it
 ORIGIN_PORT = 8000
 
 # IP addresses of other machines — UPDATE THESE to your real LAN IPs
-EDGE_IP      = os.getenv("EDGE_IP",      "192.168.1.20")   # Laptop B
-AI_SERVER_IP = os.getenv("AI_SERVER_IP", "192.168.1.30")   # Laptop C
+EDGE_IP      = os.getenv("EDGE_IP",      "10.1.5.78")      # Laptop B (Edge Server)
+AI_SERVER_IP = os.getenv("AI_SERVER_IP", "10.1.4.76")      # Laptop C (AI & Monitoring)
 
 # ─── FFmpeg settings ───────────────────────────────────────────────────────────
 # If ffmpeg is not on system PATH, set the FFMPEG_BIN environment variable
 # to the full path, e.g. "C:\\ffmpeg\\bin\\ffmpeg.exe"
 FFMPEG_BIN = os.getenv("FFMPEG_BIN", "ffmpeg")
+FFPROBE_BIN = os.getenv("FFPROBE_BIN", "ffprobe")
 
 # Duration of each HLS segment in seconds (4–6 seconds is standard for VOD)
 SEGMENT_DURATION = 4

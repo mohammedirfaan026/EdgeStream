@@ -66,8 +66,10 @@ def _compute_buffer_trend(session_id: str, buffer_now: float) -> float:
     """
     Compute buffer trend as: buffer_now - buffer_oldest_in_window.
 
-    Reads the last 3 buffer_s values from the DB for this session.
-    If fewer than 2 readings exist, trend is 0 (not enough history).
+    Reads the immediately preceding buffer_s value from the DB for this
+    session.  This matches the training definition, which is the difference
+    from the prior telemetry observation.  If there is no prior reading, the
+    trend is 0 (not enough history).
     """
     try:
         conn = sqlite3.connect(str(DB_PATH))
@@ -76,15 +78,14 @@ def _compute_buffer_trend(session_id: str, buffer_now: float) -> float:
             """SELECT buffer_s FROM playback_events
                WHERE session_id = ?
                ORDER BY recorded_at DESC
-               LIMIT 3""",
+               LIMIT 1""",
             (session_id,),
         ).fetchall()
         conn.close()
 
-        if len(rows) >= 2:
-            # rows[0] is the most recent PREVIOUS reading (current hasn't been saved yet)
-            oldest = rows[-1]["buffer_s"] or 0
-            return round(buffer_now - oldest, 3)
+        if rows:
+            previous = rows[0]["buffer_s"] or 0
+            return round(buffer_now - previous, 3)
         return 0.0
 
     except Exception:

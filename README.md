@@ -89,6 +89,14 @@ EdgeStream-AI/
 | 3     | Edge Server                  | ✅ Complete  |
 | 4     | Viewer Frontend              | ✅ Complete  |
 | 5     | AI & Monitoring Server       | ✅ Complete  |
-| 6     | Data Collection & Training   | ⬜ Pending   |
-| 7     | Experiments                  | ⬜ Pending   |
+| 6     | Data Collection & Training   | 🟡 Pipeline complete; real LAN data pending |
+| 7     | Experiments                  | ⬜ Pending (must use measured LAN results) |
 | 8     | Demo Preparation             | ⬜ Pending   |
+
+## Data integrity note
+
+The repository includes a synthetic-data generator only to verify the training
+pipeline and dashboard. It is not experimental evidence. `scripts/train.py`
+excludes `synth-` sessions by default; train a reportable model only after
+collecting controlled LAN playback sessions. Use `--include-synthetic` solely
+for a UI or pipeline dry run.

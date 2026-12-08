@@ -10,20 +10,30 @@ Use get_connection() anywhere you need a DB handle; it sets row_factory
 so results come back as dict-like objects.
 """
 import sqlite3
+from contextlib import contextmanager
+from collections.abc import Iterator
 from app.config import DB_PATH
 
 
-def get_connection() -> sqlite3.Connection:
+@contextmanager
+def get_connection() -> Iterator[sqlite3.Connection]:
     """
-    Return an open SQLite connection.
-    row_factory = sqlite3.Row lets you access columns by name.
-    WAL journal mode allows concurrent readers alongside a writer.
+    Yield an open SQLite connection and close it after the operation.
+    row_factory = sqlite3.Row lets callers access columns by name. WAL journal
+    mode allows concurrent readers alongside a writer.
     """
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:

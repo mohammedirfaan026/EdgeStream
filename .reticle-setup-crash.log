@@ -1,0 +1,11 @@
+Error: EPIPE: broken pipe, write
+    at Socket._write (node:internal/net:75:18)
+    at writeOrBuffer (node:internal/streams/writable:574:12)
+    at _write (node:internal/streams/writable:503:10)
+    at Writable.write (node:internal/streams/writable:512:10)
+    at log (file:///C:/Users/MOHAMMED%20IRFAN/AppData/Local/npm-cache/_npx/f403495c3e985d95/node_modules/@reticlehq/server/dist/log.js:17:20)
+    at proxyLog (file:///C:/Users/MOHAMMED%20IRFAN/AppData/Local/npm-cache/_npx/f403495c3e985d95/node_modules/@reticlehq/server/dist/surface/mcp/proxy/proxy-log.js:95:5)
+    at absorbExpected (file:///C:/Users/MOHAMMED%20IRFAN/AppData/Local/npm-cache/_npx/f403495c3e985d95/node_modules/@reticlehq/server/dist/command/daemon/daemon-resilience.js:92:5)
+    at absorb (file:///C:/Users/MOHAMMED%20IRFAN/AppData/Local/npm-cache/_npx/f403495c3e985d95/node_modules/@reticlehq/server/dist/command/daemon/daemon-resilience.js:305:31)
+    at Socket.onClientPipeError (file:///C:/Users/MOHAMMED%20IRFAN/AppData/Local/npm-cache/_npx/f403495c3e985d95/node_modules/@reticlehq/server/dist/command/daemon/daemon-resilience.js:307:14)
+    at Socket.emit (node:events:514:20)

@@ -17,7 +17,9 @@ from app.database import get_connection
 _last_buffering_state: dict[str, bool] = {}
 
 
-def process_buffering(session_id: str, is_buffering: bool, buffer_s: float) -> bool:
+def process_buffering(
+    session_id: str, is_buffering: bool, buffer_s: float, occurred_at: str | None = None
+) -> bool:
     """
     Check whether a new buffering episode has started for this session.
     Records the event in the DB if so.
@@ -30,11 +32,19 @@ def process_buffering(session_id: str, is_buffering: bool, buffer_s: float) -> b
     if is_buffering and not was_buffering:
         # New buffering episode started
         with get_connection() as conn:
-            conn.execute(
-                """INSERT INTO buffering_events (session_id, buffer_before_s)
-                   VALUES (?, ?)""",
-                (session_id, buffer_s),
-            )
+            if occurred_at:
+                conn.execute(
+                    """INSERT INTO buffering_events
+                       (session_id, occurred_at, buffer_before_s)
+                       VALUES (?, ?, ?)""",
+                    (session_id, occurred_at, buffer_s),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO buffering_events (session_id, buffer_before_s)
+                       VALUES (?, ?)""",
+                    (session_id, buffer_s),
+                )
         return True
 
     return False

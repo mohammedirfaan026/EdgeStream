@@ -8,8 +8,8 @@
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 // UPDATE these IPs to match your actual network setup.
-const EDGE_URL   = "http://192.168.1.20";        // Laptop B — edge server
-const ORIGIN_URL = "http://192.168.1.10:8000";   // Laptop A — direct fallback
+const EDGE_URL   = "http://10.1.5.78";        // Laptop B — edge server (Nginx)
+const ORIGIN_URL = "http://10.1.4.157:8000";  // Laptop A (This machine) — direct fallback
 
 // ── Fetch and render video list ───────────────────────────────────────────────
 async function loadCatalogue() {

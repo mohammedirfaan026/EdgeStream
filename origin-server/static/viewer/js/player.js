@@ -7,8 +7,8 @@
  */
 
 // ── Configuration — UPDATE THESE IPs ─────────────────────────────────────────
-const EDGE_URL   = "http://192.168.1.20";       // Laptop B — all HLS requests
-const ORIGIN_URL = "http://192.168.1.10:8000";  // Laptop A — metadata only
+const EDGE_URL   = "http://10.1.5.78";       // Laptop B — edge server (all HLS requests)
+const ORIGIN_URL = "http://10.1.4.157:8000"; // Laptop A (This machine) — metadata only
 
 // ── DOM references ────────────────────────────────────────────────────────────
 const videoEl         = document.getElementById("videoEl");

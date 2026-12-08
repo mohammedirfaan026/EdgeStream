@@ -14,7 +14,7 @@
  */
 
 // ── Configuration — UPDATE AI server IP ──────────────────────────────────────
-const AI_SERVER          = "http://192.168.1.30:8001";   // Laptop C
+const AI_SERVER          = "http://10.1.4.76:8001";      // Laptop C (AI & Monitoring)
 const REPORT_INTERVAL_MS = 5000;                          // send every 5 seconds
 const HIGH_RISK_THRESHOLD = 0.6;                          // show warning above this
 
