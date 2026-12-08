@@ -36,14 +36,18 @@ def get_hls_file(video_id: str, filename: str) -> Path | None:
     return None
 
 
-def delete_video_files(video_id: str, extension: str) -> None:
+def delete_video_files(video_id: str, extension: str = "") -> None:
     """
     Remove all files for a video (upload + processed directory).
     Called when an admin deletes a video via the API.
     """
-    # Remove raw upload
-    upload = get_upload_path(video_id, extension)
-    upload.unlink(missing_ok=True)
+    # Remove raw upload(s) — match by exact extension if given, or any extension for video_id
+    if extension:
+        upload = get_upload_path(video_id, extension)
+        upload.unlink(missing_ok=True)
+    elif UPLOAD_DIR.exists():
+        for upload in UPLOAD_DIR.glob(f"{video_id}.*"):
+            upload.unlink(missing_ok=True)
 
     # Remove entire HLS output directory
     hls_dir = get_hls_dir(video_id)

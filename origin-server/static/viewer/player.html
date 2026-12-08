@@ -10,14 +10,14 @@
   <header class="site-header">
     <div class="header-inner">
       <a href="index.html" class="back-link">← Back</a>
-      <h1 class="logo">EdgeStream <span>AI</span></h1>
+      <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
     </div>
   </header>
 
   <main class="player-page">
     <!-- ── Video player ──────────────────────────────────────────────── -->
     <div class="player-wrap">
-      <div class="player-container">
+      <div class="player-container" id="player-container">
         <video id="videoEl" class="video-el" controls playsinline></video>
 
         <!-- Buffering warning overlay (shown when AI predicts high risk) -->
@@ -29,6 +29,17 @@
         <div id="buffering-spinner" class="buffering-spinner" style="display:none">
           <div class="spinner"></div>
         </div>
+
+        <!-- Replay overlay (shown when video finishes) -->
+        <div id="replay-overlay" class="player-overlay" style="display:none">
+          <button type="button" id="overlay-replay-btn" class="replay-overlay-btn">↻ Replay Video</button>
+        </div>
+
+        <!-- Stream error overlay -->
+        <div id="error-overlay" class="player-overlay" style="display:none">
+          <div id="error-overlay-msg" class="overlay-msg">Failed to load video stream.</div>
+          <button type="button" id="retry-btn" class="ctrl-btn primary">Retry Stream</button>
+        </div>
       </div>
 
       <!-- ── Player info bar ──────────────────────────────────────────── -->
@@ -38,17 +49,51 @@
           <span class="stat-badge" id="stat-quality">Quality: —</span>
           <span class="stat-badge" id="stat-buffer">Buffer: —</span>
           <span class="stat-badge" id="stat-bitrate">Bitrate: —</span>
-          <span class="stat-badge" id="stat-cache">Cache: —</span>
+          <span class="stat-badge" id="stat-cache">Source: —</span>
         </div>
       </div>
     </div>
 
-    <!-- ── Quality selector ─────────────────────────────────────────── -->
+    <!-- ── Player controls & Quality selector ────────────────────────── -->
     <div class="controls-card">
-      <label for="quality-select" class="control-label">Quality</label>
-      <select id="quality-select" class="quality-select">
-        <option value="-1">Auto (ABR)</option>
-      </select>
+      <div class="controls-toolbar">
+        <div class="controls-group">
+          <button type="button" id="btn-play" class="ctrl-btn primary" title="Play / Pause (Space)">▶ Play</button>
+          <button type="button" id="btn-replay" class="ctrl-btn" title="Replay from start (R)">↻ Replay</button>
+          <button type="button" id="btn-rew" class="ctrl-btn" title="Rewind 10s (←)">-10s</button>
+          <button type="button" id="btn-fwd" class="ctrl-btn" title="Forward 10s (→)">+10s</button>
+          <span id="time-display" class="time-display">0:00 / 0:00</span>
+        </div>
+
+        <div class="controls-group">
+          <button type="button" id="btn-mute" class="ctrl-btn" title="Mute / Unmute (M)">🔊</button>
+          <input type="range" id="volume-slider" class="volume-slider" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
+          <button type="button" id="btn-loop" class="ctrl-btn" title="Toggle Loop">Loop</button>
+          <button type="button" id="btn-pip" class="ctrl-btn" title="Picture-in-Picture">PiP</button>
+          <button type="button" id="btn-fullscreen" class="ctrl-btn" title="Fullscreen (F)">Fullscreen</button>
+        </div>
+      </div>
+
+      <div class="controls-selectors">
+        <div class="selector-group">
+          <label for="quality-select" class="control-label">Quality</label>
+          <select id="quality-select" class="quality-select">
+            <option value="-1">Auto (ABR)</option>
+          </select>
+        </div>
+
+        <div class="selector-group">
+          <label for="speed-select" class="control-label">Speed</label>
+          <select id="speed-select" class="quality-select">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2x</option>
+          </select>
+        </div>
+      </div>
 
       <div class="risk-indicator" id="risk-indicator" style="display:none">
         <span class="risk-label">AI Risk:</span>

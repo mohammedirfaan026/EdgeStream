@@ -1,27 +1,39 @@
 /**
- * catalogue.js — Fetches the video list from the origin server and renders
- * the video catalogue grid on index.html.
+ * catalogue.js — Fetches the video list and renders the catalogue grid on index.html.
  *
- * Requests go through the EDGE server (Laptop B) so the response is cached.
- * If the edge server is unreachable, falls back to direct origin.
+ * Requests go through the EDGE server (Laptop B) first so the response is cached.
+ * If the edge server is unreachable, falls back to origin (Laptop A / current origin).
  */
 
 // ── Configuration ─────────────────────────────────────────────────────────────
-// UPDATE these IPs to match your actual network setup.
-const EDGE_URL   = "http://10.1.5.78";        // Laptop B — edge server (Nginx)
-const ORIGIN_URL = "http://10.1.4.157:8000";  // Laptop A (This machine) — direct fallback
+const EDGE_URL   = "http://10.1.3.53";        // Laptop B — edge server (Nginx)
+const ORIGIN_URL = "http://10.1.4.216:8000";  // Laptop A — origin server / direct fallback
+
+const grid        = document.getElementById("video-grid");
+const errorMsg    = document.getElementById("error-msg");
+const searchInput = document.getElementById("search-input");
+const refreshBtn  = document.getElementById("refresh-btn");
+
+let allVideos = [];
+
+function getCandidateBases() {
+  const bases = [EDGE_URL, ORIGIN_URL];
+  if (window.location.protocol.startsWith("http") && !bases.includes(window.location.origin)) {
+    bases.push(window.location.origin);
+  }
+  return bases;
+}
 
 // ── Fetch and render video list ───────────────────────────────────────────────
 async function loadCatalogue() {
-  const grid     = document.getElementById("video-grid");
-  const errorMsg = document.getElementById("error-msg");
+  errorMsg.style.display = "none";
+  grid.innerHTML = '<div class="loading-msg">Loading videos…</div>';
 
   let videos = null;
 
-  // Try edge first, fall back to origin
-  for (const base of [EDGE_URL, ORIGIN_URL]) {
+  for (const base of getCandidateBases()) {
     try {
-      const res = await fetch(`${base}/videos`, { signal: AbortSignal.timeout(5000) });
+      const res = await fetch(`${base}/videos`, { signal: AbortSignal.timeout(2500) });
       if (res.ok) {
         videos = await res.json();
         break;
@@ -33,53 +45,62 @@ async function loadCatalogue() {
 
   if (videos === null) {
     grid.innerHTML = "";
-    errorMsg.textContent = "Could not reach the video server. Check that Laptop A and Laptop B are running.";
+    errorMsg.textContent = "Could not reach the video server. Check that Origin/Edge servers are running.";
     errorMsg.style.display = "block";
     return;
   }
 
-  if (videos.length === 0) {
+  allVideos = videos;
+  renderCatalogue();
+}
+
+function renderCatalogue() {
+  const query = searchInput.value.trim().toLowerCase();
+  const filtered = allVideos.filter(v =>
+    !query ||
+    (v.title || "").toLowerCase().includes(query) ||
+    (v.description || "").toLowerCase().includes(query)
+  );
+
+  if (allVideos.length === 0) {
     grid.innerHTML = '<p class="loading-msg">No videos available yet. Upload one via the admin interface.</p>';
     return;
   }
 
-  grid.innerHTML = videos.map(v => renderCard(v)).join("");
+  if (filtered.length === 0) {
+    grid.innerHTML = '<p class="loading-msg">No videos match your search.</p>';
+    return;
+  }
+
+  grid.innerHTML = filtered.map(v => renderCard(v)).join("");
 }
 
-/**
- * Build an HTML card for a single video.
- * The card links to player.html with the video ID in the URL query string.
- */
 function renderCard(video) {
-  const durationStr = video.duration_s
-    ? formatDuration(video.duration_s)
-    : "";
-
-  const resStr = Array.isArray(video.resolutions)
-    ? video.resolutions.join(", ")
-    : "";
+  const durationStr = video.duration_s ? formatDuration(video.duration_s) : "";
+  const resList = Array.isArray(video.resolutions) ? video.resolutions : [];
 
   return `
     <a class="video-card" href="player.html?id=${encodeURIComponent(video.video_id)}">
-      <div class="video-thumb">🎬</div>
+      <div class="video-thumb">
+        🎬
+        ${durationStr ? `<span class="thumb-duration">${durationStr}</span>` : ""}
+      </div>
       <div class="video-card-body">
         <div class="video-card-title">${escHtml(video.title)}</div>
+        ${video.description ? `<div class="video-card-desc">${escHtml(video.description)}</div>` : ""}
         <div class="video-card-meta">
-          ${durationStr ? durationStr + " &nbsp;·&nbsp; " : ""}
-          ${resStr}
+          ${resList.map(r => `<span class="res-badge">${escHtml(r)}</span>`).join("")}
         </div>
       </div>
     </a>`;
 }
 
-/** Format seconds as mm:ss */
 function formatDuration(seconds) {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-/** Escape HTML special characters to prevent XSS */
 function escHtml(str) {
   return String(str)
     .replace(/&/g, "&amp;")
@@ -87,6 +108,16 @@ function escHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+// ── Event listeners ───────────────────────────────────────────────────────────
+searchInput.addEventListener("input", renderCatalogue);
+refreshBtn.addEventListener("click", async () => {
+  refreshBtn.disabled = true;
+  refreshBtn.textContent = "Refreshing…";
+  await loadCatalogue();
+  refreshBtn.disabled = false;
+  refreshBtn.textContent = "Refresh";
+});
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 loadCatalogue();

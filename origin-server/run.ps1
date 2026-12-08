@@ -18,8 +18,13 @@ if (Test-Path ".\.venv\Scripts\Activate.ps1") {
 }
 
 # Verify FFmpeg is available
+if (Test-Path "C:\ffmpeg\bin\ffmpeg.exe") {
+    $env:FFMPEG_BIN = "C:\ffmpeg\bin\ffmpeg.exe"
+    $env:FFPROBE_BIN = "C:\ffmpeg\bin\ffprobe.exe"
+}
+
 try {
-    $null = & ffmpeg -version 2>&1
+    $null = & $env:FFMPEG_BIN -version 2>&1
     Write-Host "FFmpeg: OK" -ForegroundColor Green
 } catch {
     Write-Host "ERROR: FFmpeg not found on PATH." -ForegroundColor Red

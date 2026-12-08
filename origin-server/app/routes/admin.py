@@ -110,7 +110,18 @@ def list_all_videos() -> list:
     """
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM videos ORDER BY created_at DESC"
+            """
+            SELECT v.*, j.progress, j.error_msg
+            FROM videos v
+            LEFT JOIN processing_jobs j
+              ON j.job_id = (
+                SELECT pj.job_id FROM processing_jobs pj
+                WHERE pj.video_id = v.video_id
+                ORDER BY pj.started_at DESC
+                LIMIT 1
+              )
+            ORDER BY v.created_at DESC
+            """
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -133,10 +144,10 @@ def get_job_status(job_id: str) -> JobStatus:
 
 
 @router.delete("/videos/{video_id}", status_code=204)
-def delete_video(video_id: str) -> None:
+def delete_video(video_id: str, force: bool = False) -> None:
     """
     Delete a video and all its associated files.
-    This is irreversible.
+    This is irreversible. Pass force=true to delete a stuck processing job.
     """
     with get_connection() as conn:
         row = conn.execute(
@@ -146,14 +157,14 @@ def delete_video(video_id: str) -> None:
     if row is None:
         raise HTTPException(status_code=404, detail="Video not found.")
 
-    if row["status"] == "processing":
+    if row["status"] == "processing" and not force:
         raise HTTPException(
             status_code=409,
             detail="Cannot delete a video that is currently being processed.",
         )
 
-    # Remove files from disk
-    storage_service.delete_video_files(video_id, "")  # extension unknown; deletes dir
+    # Remove files from disk (raw upload + HLS directory)
+    storage_service.delete_video_files(video_id)
 
     # Remove DB records (cascade deletes the job too)
     with get_connection() as conn:

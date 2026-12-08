@@ -9,13 +9,20 @@
 <body>
   <header class="site-header">
     <div class="header-inner">
-      <h1 class="logo">EdgeStream <span>AI</span></h1>
+      <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
       <p class="tagline">Distributed Streaming · Adaptive Bitrate · AI Prediction</p>
     </div>
   </header>
 
   <main class="catalogue-page">
-    <div class="section-title">Available Videos</div>
+    <div class="catalogue-toolbar">
+      <div class="section-title">Available Videos</div>
+      <div class="search-wrap">
+        <input type="search" id="search-input" class="search-input" placeholder="Search videos…" aria-label="Search videos" />
+        <button type="button" id="refresh-btn" class="ctrl-btn">Refresh</button>
+      </div>
+    </div>
+
     <div id="video-grid" class="video-grid">
       <div class="loading-msg">Loading videos…</div>
     </div>

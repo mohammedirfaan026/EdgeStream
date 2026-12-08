@@ -7,229 +7,797 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-    body {
-      font-family: system-ui, -apple-system, sans-serif;
-      background: #0f1117;
-      color: #e0e0e0;
-      min-height: 100vh;
-      padding: 2rem;
+    :root {
+      --bg: #0f1117;
+      --surface: #1a1d27;
+      --surface-2: #131620;
+      --border: #2a2d3a;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-lit: #7eb8f7;
+      --text: #e4e7ef;
+      --muted: #8b92a5;
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --danger: #f87171;
+      --danger-bg: #dc262622;
     }
 
-    h1 { font-size: 1.6rem; margin-bottom: 0.25rem; color: #7eb8f7; }
-    .subtitle { color: #888; font-size: 0.85rem; margin-bottom: 2rem; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+
+    /* ── Header ─────────────────────────────────────────────────────────── */
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.9rem 1.5rem;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .brand h1 { font-size: 1.35rem; color: var(--accent-lit); line-height: 1.2; }
+    .subtitle { color: var(--muted); font-size: 0.8rem; }
+    .nav-actions { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+
+    /* ── Buttons ────────────────────────────────────────────────────────── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      padding: 0.55rem 1.1rem;
+      background: var(--accent);
+      color: #fff;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-secondary {
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background: #232738;
+      border-color: #3c4257;
+    }
+    .btn-danger {
+      background: var(--danger-bg);
+      border-color: #dc262655;
+      color: var(--danger);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: #dc262644;
+      border-color: var(--danger);
+    }
+    .btn-sm { padding: 0.35rem 0.7rem; font-size: 0.78rem; border-radius: 6px; }
+
+    /* ── Main Layout ────────────────────────────────────────────────────── */
+    .container {
+      max-width: 1120px;
+      margin: 1.5rem auto;
+      padding: 0 1.5rem 3rem;
+    }
+
+    /* Stats bar */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.85rem;
+      margin-bottom: 1.5rem;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+      cursor: pointer;
+      transition: border-color 0.15s, transform 0.15s;
+      text-align: left;
+    }
+    .stat-card:hover { border-color: #3d445c; transform: translateY(-1px); }
+    .stat-card.active { border-color: var(--accent); }
+    .stat-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-value { font-size: 1.45rem; font-weight: 700; margin-top: 0.15rem; }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      gap: 1.5rem;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
 
     .card {
-      background: #1a1d27;
-      border: 1px solid #2a2d3a;
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 1.5rem;
-      margin-bottom: 1.5rem;
-      max-width: 680px;
+      padding: 1.35rem;
     }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+    }
+    .card h2 { font-size: 1rem; color: #c4d7f5; }
 
-    .card h2 { font-size: 1rem; margin-bottom: 1rem; color: #aac4e8; }
+    /* ── Form ───────────────────────────────────────────────────────────── */
+    label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 0.3rem;
+      margin-top: 0.85rem;
+    }
+    label:first-of-type { margin-top: 0; }
 
-    label { display: block; font-size: 0.8rem; color: #aaa; margin-bottom: 0.3rem; margin-top: 0.8rem; }
-    input[type="text"], textarea, input[type="file"] {
-      width: 100%; padding: 0.55rem 0.75rem;
-      background: #0f1117; border: 1px solid #333; border-radius: 6px;
-      color: #e0e0e0; font-size: 0.9rem;
+    input[type="text"], textarea, select {
+      width: 100%;
+      padding: 0.55rem 0.75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 0.88rem;
+      font-family: inherit;
+    }
+    input[type="text"]:focus, textarea:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
     }
     textarea { resize: vertical; min-height: 70px; }
-    input[type="file"] { padding: 0.4rem; }
 
-    .btn {
-      display: inline-block; margin-top: 1rem; padding: 0.6rem 1.4rem;
-      background: #2563eb; color: #fff; border: none; border-radius: 6px;
-      font-size: 0.9rem; cursor: pointer; font-weight: 600;
+    .dropzone {
+      border: 1.5px dashed #394056;
+      border-radius: 8px;
+      background: var(--surface-2);
+      padding: 1rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      position: relative;
     }
-    .btn:disabled { background: #444; cursor: not-allowed; }
-    .btn:hover:not(:disabled) { background: #1d4ed8; }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: #172036;
+    }
+    .dropzone input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%;
+    }
+    .dropzone-title { font-size: 0.85rem; font-weight: 600; color: var(--text); }
+    .dropzone-sub { font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem; }
+    .file-pill {
+      margin-top: 0.5rem;
+      display: inline-block;
+      background: #2563eb22;
+      color: #93c5fd;
+      border: 1px solid #2563eb44;
+      border-radius: 99px;
+      padding: 0.15rem 0.65rem;
+      font-size: 0.76rem;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .form-actions {
+      display: flex;
+      gap: 0.6rem;
+      margin-top: 1rem;
+    }
+    .form-actions .btn[type="submit"] { flex: 1; }
 
     /* Progress area */
     #progress-area { display: none; margin-top: 1rem; }
     .progress-bar-wrap {
-      background: #2a2d3a; border-radius: 6px; height: 10px; overflow: hidden; margin: 0.6rem 0;
+      background: var(--border);
+      border-radius: 99px;
+      height: 9px;
+      overflow: hidden;
+      margin: 0.5rem 0;
     }
-    .progress-bar { background: #2563eb; height: 100%; transition: width 0.3s ease; width: 0%; }
-    .status-text { font-size: 0.82rem; color: #aaa; }
+    .progress-bar {
+      background: linear-gradient(90deg, #2563eb, #60a5fa);
+      height: 100%;
+      transition: width 0.25s ease;
+      width: 0%;
+    }
+    .status-text { font-size: 0.8rem; color: var(--muted); }
 
-    /* Video list */
-    #video-list { display: grid; gap: 0.8rem; }
+    /* Messages */
+    .msg {
+      padding: 0.6rem 0.85rem;
+      border-radius: 7px;
+      font-size: 0.83rem;
+      margin-top: 0.85rem;
+      display: none;
+    }
+    .msg-error { background: var(--danger-bg); color: var(--danger); border: 1px solid #dc262644; }
+    .msg-success { background: #16a34a22; color: var(--success); border: 1px solid #16a34a44; }
+
+    /* ── Video List Toolbar ─────────────────────────────────────────────── */
+    .toolbar {
+      display: flex;
+      gap: 0.6rem;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+    }
+    .toolbar input[type="text"] { flex: 1; min-width: 170px; }
+    .toolbar select { width: auto; min-width: 130px; }
+
+    /* ── Video List ─────────────────────────────────────────────────────── */
+    #video-list { display: grid; gap: 0.75rem; }
     .video-row {
-      display: flex; justify-content: space-between; align-items: center;
-      background: #0f1117; border: 1px solid #2a2d3a; border-radius: 8px;
-      padding: 0.75rem 1rem; font-size: 0.85rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      transition: border-color 0.15s;
     }
-    .video-row .title { font-weight: 600; }
+    .video-row:hover { border-color: #3a4054; }
+    .video-info { min-width: 0; flex: 1; }
+    .video-title-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .video-row .title {
+      font-weight: 600;
+      font-size: 0.94rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 340px;
+    }
+    .video-desc {
+      color: var(--muted);
+      font-size: 0.8rem;
+      margin-top: 0.2rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .video-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      color: var(--muted);
+      font-size: 0.75rem;
+      margin-top: 0.4rem;
+    }
+    .res-pill {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.08rem 0.4rem;
+      font-size: 0.7rem;
+      color: #b4bfd4;
+      font-family: monospace;
+    }
+    .error-detail {
+      color: var(--danger);
+      font-size: 0.76rem;
+      margin-top: 0.3rem;
+    }
+
+    .video-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+
     .badge {
-      display: inline-block; padding: 0.2rem 0.55rem;
-      border-radius: 4px; font-size: 0.72rem; font-weight: 700;
+      display: inline-block;
+      padding: 0.18rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
     }
-    .badge-ready    { background: #16a34a22; color: #4ade80; border: 1px solid #16a34a44; }
-    .badge-processing { background: #ca8a0422; color: #fbbf24; border: 1px solid #ca8a0444; }
-    .badge-failed   { background: #dc262622; color: #f87171; border: 1px solid #dc262644; }
-    .badge-queued   { background: #1e40af22; color: #60a5fa; border: 1px solid #1e40af44; }
+    .badge-ready      { background: #16a34a22; color: var(--success); border: 1px solid #16a34a44; }
+    .badge-processing { background: #ca8a0422; color: var(--warning); border: 1px solid #ca8a0444; }
+    .badge-failed     { background: var(--danger-bg); color: var(--danger); border: 1px solid #dc262644; }
+    .badge-queued     { background: #1e40af22; color: #60a5fa; border: 1px solid #1e40af44; }
 
-    .msg { padding: 0.6rem 0.9rem; border-radius: 6px; font-size: 0.85rem; margin-top: 0.5rem; }
-    .msg-error   { background: #dc262622; color: #f87171; border: 1px solid #dc262644; }
-    .msg-success { background: #16a34a22; color: #4ade80; border: 1px solid #16a34a44; }
+    .empty-state {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.86rem;
+      padding: 2rem 1rem;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+    }
 
-    #msg-box { display: none; }
+    @media (max-width: 600px) {
+      .video-row { flex-direction: column; align-items: stretch; }
+      .video-actions { justify-content: flex-end; }
+    }
   </style>
 </head>
 <body>
-  <h1>EdgeStream AI</h1>
-  <p class="subtitle">Origin Server — Admin Interface &nbsp;|&nbsp; Laptop A</p>
-
-  <!-- ── Upload form ─────────────────────────────────────────────── -->
-  <div class="card">
-    <h2>Upload Video</h2>
-    <form id="upload-form">
-      <label>Title *</label>
-      <input type="text" id="title" name="title" placeholder="My Sample Video" required />
-
-      <label>Description</label>
-      <textarea id="description" name="description" placeholder="Optional description"></textarea>
-
-      <label>Video File * (.mp4, .mkv, .mov, .avi — max 500 MB)</label>
-      <input type="file" id="video-file" name="file" accept=".mp4,.mkv,.mov,.avi" required />
-
-      <button class="btn" type="submit" id="submit-btn">Upload & Process</button>
-    </form>
-
-    <div id="msg-box" class="msg"></div>
-
-    <div id="progress-area">
-      <div class="progress-bar-wrap">
-        <div class="progress-bar" id="progress-bar"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>EdgeStream AI</h1>
+        <p class="subtitle">Origin Server — Admin Interface</p>
       </div>
-      <span class="status-text" id="status-text">Uploading…</span>
+      <nav class="nav-actions">
+        <a href="/static/viewer/index.html" class="btn btn-secondary btn-sm">Open Viewer</a>
+        <a href="/api/docs" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">API Docs</a>
+      </nav>
     </div>
-  </div>
+  </header>
 
-  <!-- ── Video list ──────────────────────────────────────────────── -->
-  <div class="card">
-    <h2>All Videos</h2>
-    <div id="video-list"><p style="color:#888;font-size:0.85rem">Loading…</p></div>
-  </div>
+  <main class="container">
+    <!-- ── Summary stats ───────────────────────────────────────────── -->
+    <section class="stats-grid" aria-label="Video statistics">
+      <button type="button" class="stat-card active" data-filter="all">
+        <div class="stat-label">Total Videos</div>
+        <div class="stat-value" id="stat-total">—</div>
+      </button>
+      <button type="button" class="stat-card" data-filter="ready">
+        <div class="stat-label">Ready</div>
+        <div class="stat-value" id="stat-ready" style="color:var(--success)">—</div>
+      </button>
+      <button type="button" class="stat-card" data-filter="processing">
+        <div class="stat-label">Processing</div>
+        <div class="stat-value" id="stat-processing" style="color:var(--warning)">—</div>
+      </button>
+      <button type="button" class="stat-card" data-filter="failed">
+        <div class="stat-label">Failed</div>
+        <div class="stat-value" id="stat-failed" style="color:var(--danger)">—</div>
+      </button>
+    </section>
+
+    <div class="main-grid">
+      <!-- ── Upload form ───────────────────────────────────────────── -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Upload Video</h2>
+        </div>
+        <form id="upload-form">
+          <label for="title">Title *</label>
+          <input type="text" id="title" name="title" placeholder="My Sample Video" required maxlength="200" />
+
+          <label for="description">Description</label>
+          <textarea id="description" name="description" placeholder="Optional description" maxlength="1000"></textarea>
+
+          <label for="video-file">Video File * (.mp4, .mkv, .mov, .avi — max 500 MB)</label>
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="video-file" name="file" accept=".mp4,.mkv,.mov,.avi" required />
+            <div class="dropzone-title">Drop video here or click to browse</div>
+            <div class="dropzone-sub">MP4, MKV, MOV, AVI up to 500 MB</div>
+            <div id="file-pill" class="file-pill" style="display:none"></div>
+          </div>
+
+          <div class="form-actions">
+            <button class="btn" type="submit" id="submit-btn">Upload &amp; Process</button>
+            <button class="btn btn-secondary" type="button" id="reset-btn">Clear</button>
+          </div>
+        </form>
+
+        <div id="msg-box" class="msg" role="status"></div>
+
+        <div id="progress-area">
+          <div class="progress-bar-wrap">
+            <div class="progress-bar" id="progress-bar"></div>
+          </div>
+          <span class="status-text" id="status-text">Uploading…</span>
+        </div>
+      </section>
+
+      <!-- ── Video list ────────────────────────────────────────────── -->
+      <section class="card">
+        <div class="card-header">
+          <h2>All Videos</h2>
+          <button type="button" class="btn btn-secondary btn-sm" id="refresh-btn">Refresh</button>
+        </div>
+
+        <div class="toolbar">
+          <input type="text" id="search-input" placeholder="Search by title or ID…" aria-label="Search videos" />
+          <select id="status-filter" aria-label="Filter by status">
+            <option value="all">All statuses</option>
+            <option value="ready">Ready</option>
+            <option value="processing">Processing</option>
+            <option value="queued">Queued</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+
+        <div id="list-msg" class="msg" role="status"></div>
+        <div id="video-list"><div class="empty-state">Loading videos…</div></div>
+      </section>
+    </div>
+  </main>
 
   <script>
-    // ── Config ────────────────────────────────────────────────────────────────
-    const ORIGIN = window.location.origin;   // same server (Laptop A)
+    const ORIGIN = window.location.origin;
+    const MAX_MB = 500;
+    const ALLOWED_EXTS = [".mp4", ".mkv", ".mov", ".avi"];
 
-    // ── Upload form handler ───────────────────────────────────────────────────
-    const form      = document.getElementById("upload-form");
-    const submitBtn = document.getElementById("submit-btn");
-    const msgBox    = document.getElementById("msg-box");
+    const form         = document.getElementById("upload-form");
+    const submitBtn    = document.getElementById("submit-btn");
+    const resetBtn     = document.getElementById("reset-btn");
+    const fileInput    = document.getElementById("video-file");
+    const dropzone     = document.getElementById("dropzone");
+    const filePill     = document.getElementById("file-pill");
+    const msgBox       = document.getElementById("msg-box");
+    const listMsg      = document.getElementById("list-msg");
     const progressArea = document.getElementById("progress-area");
     const progressBar  = document.getElementById("progress-bar");
     const statusText   = document.getElementById("status-text");
+    const searchInput  = document.getElementById("search-input");
+    const statusFilter = document.getElementById("status-filter");
+    const refreshBtn   = document.getElementById("refresh-btn");
+    const videoListEl  = document.getElementById("video-list");
 
-    function showMsg(text, type = "error") {
-      msgBox.textContent = text;
-      msgBox.className   = `msg msg-${type}`;
-      msgBox.style.display = "block";
+    let allVideos = [];
+    let lastSnapshot = "";
+    let activePoll = null;
+
+    function showBox(el, text, type = "error") {
+      el.textContent = text;
+      el.className = `msg msg-${type}`;
+      el.style.display = "block";
+    }
+    function hideBox(el) { el.style.display = "none"; }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 
-    function hideMsg() { msgBox.style.display = "none"; }
-
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      hideMsg();
-      submitBtn.disabled = true;
-      submitBtn.textContent = "Uploading…";
-      progressArea.style.display = "block";
-      progressBar.style.width = "5%";
-      statusText.textContent = "Uploading file to server…";
-
-      const fd = new FormData(form);
-      let uploadRes;
-      try {
-        uploadRes = await fetch(`${ORIGIN}/admin/upload`, {
-          method: "POST", body: fd,
-        });
-      } catch (err) {
-        showMsg("Network error: could not reach origin server.");
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Upload & Process";
-        return;
-      }
-
-      const data = await uploadRes.json();
-      if (!uploadRes.ok) {
-        showMsg(data.detail || "Upload failed.");
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Upload & Process";
-        progressArea.style.display = "none";
-        return;
-      }
-
-      const { job_id } = data;
-      showMsg(`Upload accepted! Processing started (job: ${job_id.slice(0,8)}…)`, "success");
-      statusText.textContent = "Processing video with FFmpeg…";
-      progressBar.style.width = "10%";
-
-      // ── Poll job status ────────────────────────────────────────────────────
-      const pollInterval = setInterval(async () => {
-        try {
-          const jobRes = await fetch(`${ORIGIN}/admin/jobs/${job_id}`);
-          const job    = await jobRes.json();
-
-          progressBar.style.width = `${job.progress}%`;
-          statusText.textContent  = `Status: ${job.status} (${job.progress}%)`;
-
-          if (job.status === "ready") {
-            clearInterval(pollInterval);
-            showMsg("Video is ready to stream!", "success");
-            submitBtn.disabled = false;
-            submitBtn.textContent = "Upload & Process";
-            form.reset();
-            loadVideoList();
-          } else if (job.status === "failed") {
-            clearInterval(pollInterval);
-            showMsg(`Processing failed: ${job.error_msg || "Unknown error"}`);
-            submitBtn.disabled = false;
-            submitBtn.textContent = "Upload & Process";
-          }
-        } catch (_) { /* poll silently */ }
-      }, 3000);
-    });
-
-    // ── Video list loader ─────────────────────────────────────────────────────
-    async function loadVideoList() {
-      const container = document.getElementById("video-list");
-      try {
-        const res  = await fetch(`${ORIGIN}/admin/videos`);
-        const list = await res.json();
-
-        if (list.length === 0) {
-          container.innerHTML = '<p style="color:#888;font-size:0.85rem">No videos yet.</p>';
-          return;
-        }
-
-        container.innerHTML = list.map(v => `
-          <div class="video-row">
-            <div>
-              <div class="title">${escHtml(v.title)}</div>
-              <div style="color:#666;font-size:0.78rem;margin-top:0.2rem">
-                ${v.video_id.slice(0,8)}…
-                ${v.duration_s ? ` &nbsp;·&nbsp; ${Math.round(v.duration_s)}s` : ""}
-              </div>
-            </div>
-            <span class="badge badge-${v.status}">${v.status}</span>
-          </div>`).join("");
-      } catch (err) {
-        container.innerHTML = `<p style="color:#f87171;font-size:0.85rem">Failed to load videos.</p>`;
-      }
+    function formatDuration(sec) {
+      if (!sec && sec !== 0) return "";
+      const s = Math.round(sec);
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${m}:${String(rem).padStart(2, "0")}`;
     }
 
     function escHtml(str) {
-      return str.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
     }
 
-    loadVideoList();
-    setInterval(loadVideoList, 10000);   // refresh every 10 seconds
+    function updateFilePreview() {
+      const file = fileInput.files?.[0];
+      if (!file) {
+        filePill.style.display = "none";
+        filePill.textContent = "";
+        return;
+      }
+      filePill.textContent = `${file.name} (${formatBytes(file.size)})`;
+      filePill.style.display = "inline-block";
+    }
+
+    fileInput.addEventListener("change", updateFilePreview);
+    ["dragenter", "dragover"].forEach(ev => {
+      dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
+    });
+    ["dragleave", "drop"].forEach(ev => {
+      dropzone.addEventListener(ev, () => dropzone.classList.remove("dragover"));
+    });
+
+    resetBtn.addEventListener("click", () => {
+      form.reset();
+      updateFilePreview();
+      hideBox(msgBox);
+      progressArea.style.display = "none";
+    });
+
+    // ── Upload with real XHR progress + FFmpeg job polling ────────────────
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      hideBox(msgBox);
+
+      const file = fileInput.files?.[0];
+      if (!file) {
+        showBox(msgBox, "Please select a video file.");
+        return;
+      }
+
+      const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+      if (!ALLOWED_EXTS.includes(ext)) {
+        showBox(msgBox, `Unsupported file type '${ext}'. Allowed: ${ALLOWED_EXTS.join(", ")}`);
+        return;
+      }
+      if (file.size > MAX_MB * 1024 * 1024) {
+        showBox(msgBox, `File exceeds the ${MAX_MB} MB limit.`);
+        return;
+      }
+
+      submitBtn.disabled = true;
+      resetBtn.disabled = true;
+      submitBtn.textContent = "Uploading…";
+      progressArea.style.display = "block";
+      progressBar.style.width = "0%";
+      statusText.textContent = "Uploading file to server…";
+
+      const fd = new FormData(form);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${ORIGIN}/admin/upload`);
+
+      xhr.upload.addEventListener("progress", (ev) => {
+        if (ev.lengthComputable) {
+          const pct = Math.round((ev.loaded / ev.total) * 100);
+          progressBar.style.width = `${pct}%`;
+          statusText.textContent = `Uploading… ${pct}% (${formatBytes(ev.loaded)} / ${formatBytes(ev.total)})`;
+        }
+      });
+
+      xhr.addEventListener("load", () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch (_) {}
+
+        if (xhr.status < 200 || xhr.status >= 300) {
+          showBox(msgBox, data.detail || `Upload failed (${xhr.status}).`);
+          submitBtn.disabled = false;
+          resetBtn.disabled = false;
+          submitBtn.textContent = "Upload & Process";
+          progressArea.style.display = "none";
+          return;
+        }
+
+        const { job_id } = data;
+        showBox(msgBox, `Upload accepted! Transcoding started (job: ${job_id.slice(0, 8)}…)`, "success");
+        statusText.textContent = "Processing video with FFmpeg…";
+        progressBar.style.width = "10%";
+        loadVideoList(true);
+
+        if (activePoll) clearInterval(activePoll);
+        activePoll = setInterval(async () => {
+          try {
+            const jobRes = await fetch(`${ORIGIN}/admin/jobs/${job_id}`);
+            if (!jobRes.ok) return;
+            const job = await jobRes.json();
+
+            progressBar.style.width = `${job.progress}%`;
+            statusText.textContent = `Transcoding: ${job.status} (${job.progress}%)`;
+
+            if (job.status === "ready") {
+              clearInterval(activePoll);
+              activePoll = null;
+              showBox(msgBox, "Video is ready to stream!", "success");
+              submitBtn.disabled = false;
+              resetBtn.disabled = false;
+              submitBtn.textContent = "Upload & Process";
+              form.reset();
+              updateFilePreview();
+              loadVideoList(true);
+            } else if (job.status === "failed") {
+              clearInterval(activePoll);
+              activePoll = null;
+              showBox(msgBox, `Processing failed: ${job.error_msg || "Unknown error"}`);
+              submitBtn.disabled = false;
+              resetBtn.disabled = false;
+              submitBtn.textContent = "Upload & Process";
+              loadVideoList(true);
+            }
+          } catch (_) { /* poll silently */ }
+        }, 2500);
+      });
+
+      xhr.addEventListener("error", () => {
+        showBox(msgBox, "Network error: could not reach origin server.");
+        submitBtn.disabled = false;
+        resetBtn.disabled = false;
+        submitBtn.textContent = "Upload & Process";
+      });
+
+      xhr.send(fd);
+    });
+
+    // ── Stats & Filtering ─────────────────────────────────────────────────
+    function updateStats() {
+      const counts = { total: allVideos.length, ready: 0, processing: 0, failed: 0 };
+      for (const v of allVideos) {
+        if (v.status === "ready") counts.ready++;
+        else if (v.status === "processing" || v.status === "queued") counts.processing++;
+        else if (v.status === "failed") counts.failed++;
+      }
+      document.getElementById("stat-total").textContent = counts.total;
+      document.getElementById("stat-ready").textContent = counts.ready;
+      document.getElementById("stat-processing").textContent = counts.processing;
+      document.getElementById("stat-failed").textContent = counts.failed;
+    }
+
+    function renderVideoList() {
+      const query = searchInput.value.trim().toLowerCase();
+      const status = statusFilter.value;
+
+      const filtered = allVideos.filter(v => {
+        const matchesStatus = status === "all" || v.status === status;
+        const matchesQuery = !query ||
+          (v.title || "").toLowerCase().includes(query) ||
+          (v.video_id || "").toLowerCase().includes(query);
+        return matchesStatus && matchesQuery;
+      });
+
+      if (allVideos.length === 0) {
+        videoListEl.innerHTML = '<div class="empty-state">No videos uploaded yet.</div>';
+        return;
+      }
+      if (filtered.length === 0) {
+        videoListEl.innerHTML = '<div class="empty-state">No videos match your filter.</div>';
+        return;
+      }
+
+      videoListEl.innerHTML = filtered.map(v => {
+        let resolutions = [];
+        try {
+          resolutions = Array.isArray(v.resolutions)
+            ? v.resolutions
+            : JSON.parse(v.resolutions || "[]");
+        } catch (_) {}
+
+        const resHtml = resolutions.map(r => `<span class="res-pill">${escHtml(r)}</span>`).join("");
+        const dur = formatDuration(v.duration_s);
+        const dateStr = v.created_at ? v.created_at.replace("T", " ").slice(0, 16) : "";
+        const progressSuffix = v.status === "processing" && typeof v.progress === "number"
+          ? ` (${v.progress}%)` : "";
+
+        return `
+          <div class="video-row" data-id="${escHtml(v.video_id)}">
+            <div class="video-info">
+              <div class="video-title-row">
+                <span class="title" title="${escHtml(v.title)}">${escHtml(v.title)}</span>
+                <span class="badge badge-${escHtml(v.status)}">${escHtml(v.status)}${progressSuffix}</span>
+              </div>
+              ${v.description ? `<div class="video-desc" title="${escHtml(v.description)}">${escHtml(v.description)}</div>` : ""}
+              <div class="video-meta">
+                <span>ID: ${escHtml(v.video_id.slice(0, 8))}…</span>
+                ${dur ? `<span>· ${dur}</span>` : ""}
+                ${dateStr ? `<span>· ${escHtml(dateStr)}</span>` : ""}
+                ${resHtml}
+              </div>
+              ${v.status === "failed" && v.error_msg ? `<div class="error-detail">Error: ${escHtml(v.error_msg)}</div>` : ""}
+            </div>
+            <div class="video-actions">
+              ${v.status === "ready"
+                ? `<a class="btn btn-secondary btn-sm" href="/static/viewer/player.html?id=${encodeURIComponent(v.video_id)}">Watch</a>`
+                : ""}
+              <button type="button"
+                class="btn btn-danger btn-sm delete-btn"
+                data-id="${escHtml(v.video_id)}"
+                data-title="${escHtml(v.title)}"
+                data-status="${escHtml(v.status)}">
+                Delete
+              </button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    async function loadVideoList(forceRender = false) {
+      try {
+        const res = await fetch(`${ORIGIN}/admin/videos`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const list = await res.json();
+        const snap = JSON.stringify(list);
+        if (!forceRender && snap === lastSnapshot) return;
+        lastSnapshot = snap;
+        allVideos = list;
+        updateStats();
+        renderVideoList();
+      } catch (err) {
+        videoListEl.innerHTML = '<div class="empty-state" style="color:var(--danger)">Failed to load videos.</div>';
+      }
+    }
+
+    // ── Delete video handler (event delegation) ───────────────────────────
+    videoListEl.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".delete-btn");
+      if (!btn) return;
+
+      const videoId = btn.dataset.id;
+      const title   = btn.dataset.title || videoId.slice(0, 8);
+      const status  = btn.dataset.status;
+
+      const isProcessing = status === "processing";
+      const confirmMsg = isProcessing
+        ? `"${title}" is marked as processing. Force delete it and all its files?`
+        : `Delete "${title}" permanently? This removes all transcoded files.`;
+
+      if (!window.confirm(confirmMsg)) return;
+
+      btn.disabled = true;
+      btn.textContent = "Deleting…";
+      hideBox(listMsg);
+
+      try {
+        const url = `${ORIGIN}/admin/videos/${encodeURIComponent(videoId)}${isProcessing ? "?force=true" : ""}`;
+        const res = await fetch(url, { method: "DELETE" });
+
+        if (!res.ok) {
+          let detail = `Failed to delete (${res.status}).`;
+          try {
+            const errData = await res.json();
+            if (errData.detail) detail = errData.detail;
+          } catch (_) {}
+          showBox(listMsg, detail, "error");
+          btn.disabled = false;
+          btn.textContent = "Delete";
+          return;
+        }
+
+        showBox(listMsg, `Deleted "${title}".`, "success");
+        await loadVideoList(true);
+      } catch (err) {
+        showBox(listMsg, "Network error while deleting video.", "error");
+        btn.disabled = false;
+        btn.textContent = "Delete";
+      }
+    });
+
+    // ── Filter & Refresh bindings ─────────────────────────────────────────
+    searchInput.addEventListener("input", renderVideoList);
+    statusFilter.addEventListener("change", () => {
+      document.querySelectorAll(".stat-card").forEach(c => {
+        c.classList.toggle("active", c.dataset.filter === statusFilter.value);
+      });
+      renderVideoList();
+    });
+    document.querySelectorAll(".stat-card").forEach(card => {
+      card.addEventListener("click", () => {
+        statusFilter.value = card.dataset.filter;
+        document.querySelectorAll(".stat-card").forEach(c => c.classList.remove("active"));
+        card.classList.add("active");
+        renderVideoList();
+      });
+    });
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "Refreshing…";
+      await loadVideoList(true);
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = "Refresh";
+    });
+
+    loadVideoList(true);
+    setInterval(() => loadVideoList(false), 10000);
   </script>
 </body>
 </html>
