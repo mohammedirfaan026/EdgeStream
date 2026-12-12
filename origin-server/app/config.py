@@ -21,7 +21,7 @@ ORIGIN_HOST = "0.0.0.0"   # bind to all interfaces so LAN can reach it
 ORIGIN_PORT = 8000
 
 # IP addresses of other machines — UPDATE THESE to your real LAN IPs
-EDGE_IP      = os.getenv("EDGE_IP",      "10.1.5.78")      # Laptop B (Edge Server)
+EDGE_IP      = os.getenv("EDGE_IP",      "10.1.3.101")      # Laptop B (Edge Server)
 AI_SERVER_IP = os.getenv("AI_SERVER_IP", "10.1.4.76")      # Laptop C (AI & Monitoring)
 
 # ─── FFmpeg settings ───────────────────────────────────────────────────────────

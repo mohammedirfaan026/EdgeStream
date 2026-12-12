@@ -5,7 +5,7 @@
  */
 
 // ── Configuration ─────────────────────────────────────────────────────────────
-const EDGE_URL   = "http://10.1.3.53";       // Laptop B — edge server (Nginx)
+const EDGE_URL   = "http://10.1.3.101";      // Laptop B — edge server (Nginx)
 const ORIGIN_URL = "http://10.1.4.216:8000"; // Laptop A — origin server
 
 // ── DOM references ────────────────────────────────────────────────────────────
