@@ -351,6 +351,68 @@
       .video-row { flex-direction: column; align-items: stretch; }
       .video-actions { justify-content: flex-end; }
     }
+
+    /* ── Live Broadcast Panel ───────────────────────────────────────────── */
+    .live-card {
+      margin-bottom: 1.5rem;
+      border-color: #2f3852;
+    }
+    .live-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .live-grid { grid-template-columns: 1fr; }
+    }
+    .preview-box {
+      background: #080a0f;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      aspect-ratio: 16 / 9;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .preview-box video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .preview-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      color: var(--muted);
+      font-size: 0.84rem;
+      text-align: center;
+      padding: 1rem;
+    }
+    .live-status-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-top: 0.75rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .badge-live { background: #dc262633; color: #fca5a5; border: 1px solid #ef444488; }
+    .badge-starting { background: #ca8a0433; color: #fde68a; border: 1px solid #f59e0b66; }
+    .badge-ended, .badge-idle { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+    .live-note {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.65rem;
+    }
   </style>
 </head>
 <body>
@@ -368,6 +430,57 @@
   </header>
 
   <main class="container">
+    <!-- ── Live Broadcast Panel ────────────────────────────────────── -->
+    <section class="card live-card" aria-label="Live broadcast controls">
+      <div class="card-header">
+        <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
+          <h2>Live Broadcast (WebRTC)</h2>
+          <span id="live-state-badge" class="badge badge-idle">idle</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
+          <span id="live-ice-badge" class="res-pill" style="display:none">ICE: —</span>
+          <a href="/static/viewer/player.html?mode=live" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Live Viewer</a>
+        </div>
+      </div>
+
+      <div class="live-grid">
+        <div>
+          <form id="live-form">
+            <label for="live-title">Broadcast Title *</label>
+            <input type="text" id="live-title" placeholder="Live Session Title" required maxlength="200" />
+
+            <label for="live-desc">Description</label>
+            <textarea id="live-desc" placeholder="Optional broadcast description" maxlength="1000"></textarea>
+
+            <div class="form-actions" style="flex-wrap:wrap">
+              <button class="btn btn-secondary" type="button" id="preview-media-btn">Enable Camera &amp; Mic</button>
+              <button class="btn" type="submit" id="start-live-btn">Start Broadcast</button>
+              <button class="btn btn-danger" type="button" id="end-live-btn" disabled>End Broadcast</button>
+            </div>
+          </form>
+
+          <div id="live-msg" class="msg" role="status"></div>
+          <p class="live-note">
+            Temporary live broadcast via WebRTC (not recorded or saved to VOD).
+            Note: Admin upload, deletion, and live-control endpoints have no authentication in this prototype.
+          </p>
+        </div>
+
+        <div>
+          <div class="preview-box">
+            <video id="live-preview" autoplay muted playsinline></video>
+            <div id="live-preview-placeholder" class="preview-placeholder">
+              <span>Camera &amp; microphone preview is off</span>
+              <span style="font-size:0.75rem">Click “Enable Camera &amp; Mic” or “Start Broadcast” to grant access.</span>
+            </div>
+          </div>
+          <div class="live-status-row">
+            <span id="live-session-info">No active live session.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ── Summary stats ───────────────────────────────────────────── -->
     <section class="stats-grid" aria-label="Video statistics">
       <button type="button" class="stat-card active" data-filter="all">
@@ -449,6 +562,7 @@
     </div>
   </main>
 
+  <script src="/static/viewer/js/webrtc_client.js"></script>
   <script>
     const ORIGIN = window.location.origin;
     const MAX_MB = 500;
@@ -798,6 +912,276 @@
 
     loadVideoList(true);
     setInterval(() => loadVideoList(false), 10000);
+
+    // ── Live Broadcast (Camera/Mic + WHIP) ────────────────────────────────
+    const liveForm         = document.getElementById("live-form");
+    const liveTitleInput   = document.getElementById("live-title");
+    const liveDescInput    = document.getElementById("live-desc");
+    const previewMediaBtn  = document.getElementById("preview-media-btn");
+    const startLiveBtn     = document.getElementById("start-live-btn");
+    const endLiveBtn       = document.getElementById("end-live-btn");
+    const liveMsgBox       = document.getElementById("live-msg");
+    const livePreview      = document.getElementById("live-preview");
+    const livePlaceholder  = document.getElementById("live-preview-placeholder");
+    const liveStateBadge   = document.getElementById("live-state-badge");
+    const liveIceBadge     = document.getElementById("live-ice-badge");
+    const liveSessionInfo  = document.getElementById("live-session-info");
+
+    let localMediaStream = null;
+    let whipClient = null;
+    let activeLiveSessionId = null;
+    let liveStatusPoll = null;
+
+    function setLiveBadge(status) {
+      const st = status || "idle";
+      liveStateBadge.textContent = st;
+      liveStateBadge.className = `badge badge-${st === "none" ? "idle" : st}`;
+    }
+
+    function stopLocalMediaTracks() {
+      if (localMediaStream) {
+        for (const track of localMediaStream.getTracks()) {
+          try { track.stop(); } catch (_) {}
+        }
+        localMediaStream = null;
+      }
+      livePreview.srcObject = null;
+      livePlaceholder.style.display = "flex";
+      previewMediaBtn.textContent = "Enable Camera & Mic";
+    }
+
+    function stopWhipPublisher(useBeacon = false) {
+      if (whipClient) {
+        whipClient.stop(useBeacon);
+        whipClient = null;
+      }
+      liveIceBadge.style.display = "none";
+    }
+
+    function formatMediaError(err) {
+      if (!window.isSecureContext) {
+        return "Camera and microphone access require HTTPS (or localhost). Open this page over HTTPS.";
+      }
+      const name = err?.name || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        return "Camera or microphone permission was denied. Enable permissions in your browser and try again.";
+      }
+      if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        return "No camera or microphone device was found.";
+      }
+      if (name === "NotReadableError" || name === "TrackStartError") {
+        return "Camera or microphone is already in use by another application.";
+      }
+      return err?.message || "Could not access camera and microphone.";
+    }
+
+    async function ensureLocalMedia() {
+      if (localMediaStream && localMediaStream.getTracks().some(t => t.readyState === "live")) {
+        return localMediaStream;
+      }
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera and microphone access require HTTPS (or localhost).");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      localMediaStream = stream;
+      livePreview.srcObject = stream;
+      livePlaceholder.style.display = "none";
+      previewMediaBtn.textContent = "Disable Preview";
+      return stream;
+    }
+
+    previewMediaBtn.addEventListener("click", async () => {
+      hideBox(liveMsgBox);
+      if (localMediaStream && !whipClient) {
+        stopLocalMediaTracks();
+        return;
+      }
+      try {
+        await ensureLocalMedia();
+      } catch (err) {
+        showBox(liveMsgBox, formatMediaError(err), "error");
+      }
+    });
+
+    async function refreshAdminLiveStatus() {
+      try {
+        const res = await fetch(`${ORIGIN}/admin/live/status`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const st = data.status || "none";
+        setLiveBadge(data.active ? st : (st === "none" ? "idle" : st));
+
+        if (data.active && data.session) {
+          activeLiveSessionId = data.session.session_id;
+          liveSessionInfo.textContent = `Session ${data.session.session_id.slice(0, 8)}… · "${data.session.title}" (${data.status})`;
+          startLiveBtn.disabled = true;
+          endLiveBtn.disabled = false;
+          previewMediaBtn.disabled = true;
+        } else {
+          if (whipClient && !data.active) {
+            stopWhipPublisher(false);
+            stopLocalMediaTracks();
+          }
+          activeLiveSessionId = null;
+          startLiveBtn.disabled = false;
+          endLiveBtn.disabled = true;
+          previewMediaBtn.disabled = false;
+
+          if (data.session && st === "failed") {
+            liveSessionInfo.textContent = `Last broadcast failed: ${data.session.error_msg || "Startup error"}`;
+          } else if (data.session && st === "ended") {
+            liveSessionInfo.textContent = `Last broadcast "${data.session.title}" ended.`;
+          } else {
+            liveSessionInfo.textContent = "No active live session.";
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function reportSessionFailure(sessionId, reason) {
+      if (!sessionId) return;
+      try {
+        await fetch(`${ORIGIN}/admin/live/${encodeURIComponent(sessionId)}/fail`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason }),
+        });
+      } catch (_) {}
+    }
+
+    liveForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideBox(liveMsgBox);
+
+      const title = liveTitleInput.value.trim();
+      const description = liveDescInput.value.trim();
+      if (!title) {
+        showBox(liveMsgBox, "Broadcast title is required.", "error");
+        return;
+      }
+
+      startLiveBtn.disabled = true;
+      previewMediaBtn.disabled = true;
+      startLiveBtn.textContent = "Starting…";
+
+      let stream;
+      try {
+        stream = await ensureLocalMedia();
+      } catch (err) {
+        showBox(liveMsgBox, formatMediaError(err), "error");
+        startLiveBtn.disabled = false;
+        previewMediaBtn.disabled = false;
+        startLiveBtn.textContent = "Start Broadcast";
+        return;
+      }
+
+      let startData;
+      try {
+        const res = await fetch(`${ORIGIN}/admin/live/start`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, description }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.detail || `Failed to start live session (${res.status}).`);
+        }
+        startData = body;
+      } catch (err) {
+        showBox(liveMsgBox, err.message || "Could not start live session.", "error");
+        startLiveBtn.disabled = false;
+        previewMediaBtn.disabled = false;
+        startLiveBtn.textContent = "Start Broadcast";
+        await refreshAdminLiveStatus();
+        return;
+      }
+
+      activeLiveSessionId = startData.session_id;
+      setLiveBadge("starting");
+      endLiveBtn.disabled = false;
+      liveSessionInfo.textContent = `Session ${startData.session_id.slice(0, 8)}… · Connecting WebRTC publisher…`;
+
+      const client = new window.EdgeStreamWebRtcClient({
+        url: startData.whip_url,
+        direction: "publish",
+        token: startData.publish_token,
+        iceServers: startData.ice_servers || [],
+        stream,
+        onStateChange: async (state) => {
+          if (state === "connected") {
+            showBox(liveMsgBox, "Live broadcast connected and streaming!", "success");
+            await refreshAdminLiveStatus();
+          } else if (state === "failed") {
+            showBox(liveMsgBox, "WebRTC publish connection failed. Check HTTPS/UDP/TURN configuration.", "error");
+            await reportSessionFailure(activeLiveSessionId, "WebRTC ICE connection failed.");
+            stopWhipPublisher(false);
+            stopLocalMediaTracks();
+            await refreshAdminLiveStatus();
+          }
+        },
+        onIcePath: (kind) => {
+          liveIceBadge.textContent = `ICE: ${kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct")}`;
+          liveIceBadge.style.display = "inline-block";
+        },
+        onError: async (err) => {
+          showBox(liveMsgBox, err.message || "WebRTC broadcast error.", "error");
+        },
+      });
+
+      whipClient = client;
+      try {
+        await client.start();
+        startLiveBtn.textContent = "Start Broadcast";
+        await refreshAdminLiveStatus();
+      } catch (err) {
+        await reportSessionFailure(activeLiveSessionId, err.message || "WHIP publish rejected.");
+        stopWhipPublisher(false);
+        stopLocalMediaTracks();
+        showBox(liveMsgBox, err.message || "Failed to publish WebRTC stream.", "error");
+        startLiveBtn.disabled = false;
+        previewMediaBtn.disabled = false;
+        endLiveBtn.disabled = true;
+        startLiveBtn.textContent = "Start Broadcast";
+        await refreshAdminLiveStatus();
+      }
+    });
+
+    async function handleEndBroadcast() {
+      hideBox(liveMsgBox);
+      endLiveBtn.disabled = true;
+      endLiveBtn.textContent = "Ending…";
+
+      stopWhipPublisher(false);
+      stopLocalMediaTracks();
+
+      try {
+        const qs = activeLiveSessionId ? `?session_id=${encodeURIComponent(activeLiveSessionId)}` : "";
+        const res = await fetch(`${ORIGIN}/admin/live/end${qs}`, { method: "POST" });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || `Failed to end broadcast (${res.status}).`);
+        }
+        showBox(liveMsgBox, "Live broadcast ended.", "success");
+      } catch (err) {
+        showBox(liveMsgBox, err.message || "Error ending live broadcast.", "error");
+      } finally {
+        endLiveBtn.textContent = "End Broadcast";
+        await refreshAdminLiveStatus();
+      }
+    }
+
+    endLiveBtn.addEventListener("click", handleEndBroadcast);
+
+    // Stop camera/mic and WHIP session when admin leaves or closes the page
+    function cleanupOnPageLeave() {
+      stopWhipPublisher(true);
+      stopLocalMediaTracks();
+    }
+    window.addEventListener("pagehide", cleanupOnPageLeave);
+    window.addEventListener("beforeunload", cleanupOnPageLeave);
+
+    refreshAdminLiveStatus();
+    liveStatusPoll = setInterval(refreshAdminLiveStatus, 3000);
   </script>
 </body>
 </html>

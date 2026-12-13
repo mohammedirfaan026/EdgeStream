@@ -8,21 +8,49 @@ always import from this file.
 import os
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - optional in bare environments
+    load_dotenv = None
+
 # ─── Directory paths ───────────────────────────────────────────────────────────
 # BASE_DIR is the root of the origin-server/ folder
 BASE_DIR      = Path(__file__).parent.parent
+if load_dotenv is not None:
+    load_dotenv(BASE_DIR / ".env", override=False)
 UPLOAD_DIR    = BASE_DIR / "uploads"       # raw uploaded video files
 PROCESSED_DIR = BASE_DIR / "processed"    # FFmpeg HLS output
 STATIC_DIR    = BASE_DIR / "static"       # admin UI + viewer frontend
 DB_PATH       = BASE_DIR / "origin.db"    # SQLite database
 
 # ─── Network settings ──────────────────────────────────────────────────────────
-ORIGIN_HOST = "0.0.0.0"   # bind to all interfaces so LAN can reach it
-ORIGIN_PORT = 8000
+ORIGIN_HOST = os.getenv("ORIGIN_HOST", "0.0.0.0")   # bind to all interfaces so LAN/Tailnet can reach it
+ORIGIN_PORT = int(os.getenv("ORIGIN_PORT", "8000"))
 
-# IP addresses of other machines — UPDATE THESE to your real LAN IPs
-EDGE_IP      = os.getenv("EDGE_IP",      "10.1.3.101")      # Laptop B (Edge Server)
-AI_SERVER_IP = os.getenv("AI_SERVER_IP", "10.1.4.76")      # Laptop C (AI & Monitoring)
+# Optional upstream / peer addresses (prefer Tailscale IPs, MagicDNS, or same-origin HTTPS proxy)
+EDGE_IP      = os.getenv("EDGE_IP", "")
+AI_SERVER_IP = os.getenv("AI_SERVER_IP", "")
+AI_SERVER_URL = os.getenv("AI_SERVER_URL", "")  # e.g. "/ai" or "https://ai.example.ts.net"
+
+# ─── Live streaming (MediaMTX + WebRTC + TURN) ─────────────────────────────────
+MEDIAMTX_API_URL        = os.getenv("MEDIAMTX_API_URL", "http://127.0.0.1:9997").rstrip("/")
+MEDIAMTX_INTERNAL_TOKEN = os.getenv("MEDIAMTX_INTERNAL_TOKEN", "")
+WEBRTC_SIGNALING_PREFIX = os.getenv("WEBRTC_SIGNALING_PREFIX", "/webrtc").rstrip("/")
+LIVE_START_TIMEOUT_S    = int(os.getenv("LIVE_START_TIMEOUT_S", "30"))
+LIVE_RECONCILE_INTERVAL_S = float(os.getenv("LIVE_RECONCILE_INTERVAL_S", "2.0"))
+
+STUN_URLS = [
+    u.strip() for u in os.getenv("STUN_URLS", "stun:stun.l.google.com:19302").split(",")
+    if u.strip()
+]
+TURN_HOST            = os.getenv("TURN_HOST", "").strip()
+TURN_PORT            = int(os.getenv("TURN_PORT", "3478"))
+TURN_TLS_PORT        = int(os.getenv("TURN_TLS_PORT", "5349"))
+TURN_ENABLE_TLS      = os.getenv("TURN_ENABLE_TLS", "false").lower() in {"1", "true", "yes"}
+TURN_SHARED_SECRET   = os.getenv("TURN_SHARED_SECRET", "")
+TURN_USERNAME        = os.getenv("TURN_USERNAME", "")
+TURN_PASSWORD        = os.getenv("TURN_PASSWORD", "")
+TURN_CREDENTIAL_TTL_S = int(os.getenv("TURN_CREDENTIAL_TTL_S", "3600"))
 
 # ─── FFmpeg settings ───────────────────────────────────────────────────────────
 # If ffmpeg is not on system PATH, set the FFMPEG_BIN environment variable

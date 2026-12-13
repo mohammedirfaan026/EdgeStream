@@ -525,3 +525,138 @@ body {
   color: var(--muted);
   line-height: 1.6;
 }
+
+/* ── Live broadcast banner & player states ──────────────────────────── */
+
+.live-section {
+  margin-bottom: 2rem;
+}
+
+.live-status-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-family: monospace;
+}
+
+.live-slot {
+  width: 100%;
+}
+
+.live-banner-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+  background: linear-gradient(135deg, #1b1520, #192136);
+  border: 1px solid #dc262666;
+  border-radius: 12px;
+  padding: 1.15rem 1.35rem;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s, transform 0.15s;
+}
+
+.live-banner-card:hover {
+  border-color: #f87171;
+  transform: translateY(-2px);
+}
+
+.live-banner-card.is-starting {
+  border-color: #fbbf2466;
+}
+
+.live-banner-badge-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  align-items: flex-start;
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.22rem 0.6rem;
+  border-radius: 99px;
+}
+
+.live-pill-on {
+  background: #dc262633;
+  color: #fca5a5;
+  border: 1px solid #ef444488;
+}
+
+.live-pill-starting {
+  background: #ca8a0433;
+  color: #fde68a;
+  border: 1px solid #f59e0b66;
+}
+
+.live-pill-off {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.live-proto-tag {
+  font-size: 0.7rem;
+  color: var(--muted);
+  font-family: monospace;
+}
+
+.live-banner-body {
+  flex: 1;
+  min-width: 220px;
+}
+
+.live-banner-title {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.live-banner-desc {
+  font-size: 0.84rem;
+  color: #c5cbe0;
+  margin-top: 0.2rem;
+}
+
+.live-banner-meta {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
+
+.live-empty-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 0.9rem 1.1rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.spinner-label {
+  font-size: 0.85rem;
+  color: #e4e7ef;
+}
+
+.overlay-actions {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.overlay-info {
+  color: var(--text);
+}

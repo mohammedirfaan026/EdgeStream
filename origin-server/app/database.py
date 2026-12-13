@@ -4,6 +4,7 @@ database.py — SQLite connection and schema initialisation.
 Tables:
   videos           — video metadata (title, status, resolutions, etc.)
   processing_jobs  — FFmpeg job tracking (progress, errors)
+  live_sessions    — ephemeral live broadcast sessions (one active at a time)
 
 Call init_db() once at server startup (done in main.py).
 Use get_connection() anywhere you need a DB handle; it sets row_factory
@@ -77,4 +78,26 @@ def init_db() -> None:
                 started_at  TEXT DEFAULT (datetime('now')),
                 finished_at TEXT
             );
+
+            -- ── Live broadcast sessions table ────────────────────────────────
+            -- Ephemeral live broadcasts only; never archived into VOD tables.
+            CREATE TABLE IF NOT EXISTS live_sessions (
+                session_id    TEXT PRIMARY KEY,
+                title         TEXT NOT NULL,
+                description   TEXT DEFAULT '',
+                stream_path   TEXT NOT NULL UNIQUE,
+                -- starting | live | ended | failed
+                status        TEXT NOT NULL CHECK (status IN ('starting', 'live', 'ended', 'failed')),
+                publish_token TEXT NOT NULL,
+                error_msg     TEXT,
+                created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+                started_at    TEXT,
+                ended_at      TEXT,
+                updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            -- Enforce at most one active ('starting' or 'live') session at DB level.
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_live_sessions_single_active
+            ON live_sessions ((1))
+            WHERE status IN ('starting', 'live');
         """)

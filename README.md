@@ -1,26 +1,25 @@
 # EdgeStream AI
 
-A distributed video-on-demand streaming platform demonstrating:
-- Distributed video delivery across three physical laptops
-- Edge caching with Nginx (proxy cache + HLS segment caching)
-- Adaptive Bitrate Streaming via hls.js
-- AI-based buffering prediction using scikit-learn
+A distributed video-on-demand and live WebRTC streaming platform demonstrating:
+- Ephemeral live camera/microphone broadcasting via WebRTC WHIP/WHEP (`MediaMTX` + `Coturn` TURN fallback)
+- Distributed VOD video delivery with Nginx edge caching (HLS segment caching + no-cache live signaling)
+- Adaptive Bitrate Streaming via `hls.js` for uploaded VODs
+- AI-based buffering prediction using `scikit-learn`
+- Tailscale support for cross-network Origin ↔ Edge ↔ AI communication
+
+> **Security Notice:** Admin upload, video deletion, and live-control endpoints (`/admin/*`, `/static/admin.html`) remain **unauthenticated**. Restrict access at your firewall, Tailscale ACLs, or reverse proxy before exposing the edge site publicly.
 
 ---
 
-## Network Map
+## Network & Deployment Topology
 
-| Machine    | Role              | IP (update these!)  | Port |
-|------------|-------------------|---------------------|------|
-| Laptop A   | Origin Server     | `192.168.1.10`      | 8000 |
-| Laptop B   | Edge Server       | `192.168.1.20`      | 80   |
-| Laptop C   | AI & Monitoring   | `192.168.1.30`      | 8001 |
+Instead of hard-coded `10.1.x` / `192.168.1.x` addresses, configuration is centralized via environment files (`edge-server/.env` and `origin-server/.env`) and same-origin HTTPS paths:
 
-> **IMPORTANT:** Update all three IPs in:
-> - `origin-server/app/config.py` → `EDGE_IP`, `AI_SERVER_IP`
-> - `edge-server/nginx.conf` → `proxy_pass`
-> - `viewer-frontend/js/metrics.js` → `AI_SERVER`
-> - `viewer-frontend/js/catalogue.js` → `EDGE_URL`, `ORIGIN_URL`
+- **Origin Server (`origin-server/`, port `8000`):** FastAPI + SQLite + FFmpeg VOD transcoding + live session state & MediaMTX auth/reconciliation.
+- **Edge Server (`edge-server/`, ports `80/443`, `8189/udp+tcp`, `3478/udp+tcp`, `5349/tcp`, `49152-49200/udp`):** Nginx HTTPS reverse proxy + MediaMTX (`bluenviron/mediamtx:1.12.0`) + Coturn (`coturn/coturn:4.6.2-r13-alpine`).
+- **AI & Monitoring Server (`ai-monitoring-server/`, port `8001`):** Optional VOD telemetry ingestion & buffering risk prediction (proxied via `/ai/` on Edge HTTPS to avoid mixed content).
+
+See [`edge-server/README.md`](edge-server/README.md) for DNS/TLS setup, port forwarding, TURN configuration, startup order, Tailscale setup (`scripts/setup-tailscale.ps1` / `.sh`), and browser smoke checks.
 
 ---
 

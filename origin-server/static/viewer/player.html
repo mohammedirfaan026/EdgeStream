@@ -11,6 +11,7 @@
     <div class="header-inner">
       <a href="index.html" class="back-link">← Back</a>
       <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
+      <span id="header-live-pill" class="live-pill live-pill-on" style="display:none">● LIVE</span>
     </div>
   </header>
 
@@ -20,25 +21,29 @@
       <div class="player-container" id="player-container">
         <video id="videoEl" class="video-el" controls playsinline></video>
 
-        <!-- Buffering warning overlay (shown when AI predicts high risk) -->
+        <!-- Buffering warning overlay (shown when AI predicts high risk on VOD) -->
         <div id="buffering-warning" class="buffering-warning" style="display:none">
           ⚠ AI: Buffering risk detected
         </div>
 
-        <!-- Buffering spinner overlay -->
+        <!-- Buffering / connecting spinner overlay -->
         <div id="buffering-spinner" class="buffering-spinner" style="display:none">
           <div class="spinner"></div>
+          <div id="spinner-label" class="spinner-label"></div>
         </div>
 
-        <!-- Replay overlay (shown when video finishes) -->
+        <!-- Replay overlay (shown when VOD video finishes) -->
         <div id="replay-overlay" class="player-overlay" style="display:none">
           <button type="button" id="overlay-replay-btn" class="replay-overlay-btn">↻ Replay Video</button>
         </div>
 
-        <!-- Stream error overlay -->
+        <!-- Stream status / error overlay -->
         <div id="error-overlay" class="player-overlay" style="display:none">
           <div id="error-overlay-msg" class="overlay-msg">Failed to load video stream.</div>
-          <button type="button" id="retry-btn" class="ctrl-btn primary">Retry Stream</button>
+          <div class="overlay-actions">
+            <button type="button" id="retry-btn" class="ctrl-btn primary">Retry Stream</button>
+            <a href="index.html" class="ctrl-btn">Back to Catalogue</a>
+          </div>
         </div>
       </div>
 
@@ -74,7 +79,7 @@
         </div>
       </div>
 
-      <div class="controls-selectors">
+      <div class="controls-selectors" id="vod-selectors">
         <div class="selector-group">
           <label for="quality-select" class="control-label">Quality</label>
           <select id="quality-select" class="quality-select">
@@ -110,8 +115,9 @@
     </div>
   </main>
 
-  <!-- hls.js — pinned to 1.5.x for API stability -->
+  <!-- hls.js — pinned to 1.5.x for VOD HLS playback -->
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.11/dist/hls.min.js"></script>
+  <script src="js/webrtc_client.js"></script>
   <script src="js/player.js"></script>
   <script src="js/metrics.js"></script>
 </body>

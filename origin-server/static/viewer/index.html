@@ -10,23 +10,37 @@
   <header class="site-header">
     <div class="header-inner">
       <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
-      <p class="tagline">Distributed Streaming · Adaptive Bitrate · AI Prediction</p>
+      <p class="tagline">Live WebRTC Broadcasts · Distributed HLS VOD · AI Prediction</p>
     </div>
   </header>
 
   <main class="catalogue-page">
-    <div class="catalogue-toolbar">
-      <div class="section-title">Available Videos</div>
-      <div class="search-wrap">
-        <input type="search" id="search-input" class="search-input" placeholder="Search videos…" aria-label="Search videos" />
-        <button type="button" id="refresh-btn" class="ctrl-btn">Refresh</button>
+    <!-- ── Live Broadcast section ─────────────────────────────────────── -->
+    <section class="live-section" aria-label="Live broadcast">
+      <div class="catalogue-toolbar">
+        <div class="section-title">Live Broadcast</div>
+        <span id="live-status-hint" class="live-status-hint">Checking live status…</span>
       </div>
-    </div>
+      <div id="live-slot" class="live-slot">
+        <div class="live-empty-card">Checking for an active live broadcast…</div>
+      </div>
+    </section>
 
-    <div id="video-grid" class="video-grid">
-      <div class="loading-msg">Loading videos…</div>
-    </div>
-    <div id="error-msg" class="error-msg" style="display:none"></div>
+    <!-- ── VOD Catalogue section ──────────────────────────────────────── -->
+    <section aria-label="Uploaded videos">
+      <div class="catalogue-toolbar">
+        <div class="section-title">Uploaded Videos (VOD)</div>
+        <div class="search-wrap">
+          <input type="search" id="search-input" class="search-input" placeholder="Search videos…" aria-label="Search videos" />
+          <button type="button" id="refresh-btn" class="ctrl-btn">Refresh</button>
+        </div>
+      </div>
+
+      <div id="video-grid" class="video-grid">
+        <div class="loading-msg">Loading videos…</div>
+      </div>
+      <div id="error-msg" class="error-msg" style="display:none"></div>
+    </section>
   </main>
 
   <script src="js/catalogue.js"></script>

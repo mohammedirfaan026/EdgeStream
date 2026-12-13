@@ -1,18 +1,16 @@
 /**
- * player.js — Initialises hls.js, loads the video stream (Edge first with Origin fallback),
- * manages all player buttons/controls (play/pause, replay, seek, mute/volume, speed,
- * quality, loop, PiP, fullscreen), and exposes shared state for metrics.js.
+ * player.js — Unified player for VOD HLS streams (?id=...) and Live WebRTC/WHEP (?mode=live).
+ *
+ * Uses same-origin HTTPS/HTTP endpoints so public HTTPS deployments never fail
+ * due to mixed content. VOD playback continues to use hls.js through Nginx cache.
  */
-
-// ── Configuration ─────────────────────────────────────────────────────────────
-const EDGE_URL   = "http://10.1.3.101";      // Laptop B — edge server (Nginx)
-const ORIGIN_URL = "http://10.1.4.216:8000"; // Laptop A — origin server
 
 // ── DOM references ────────────────────────────────────────────────────────────
 const playerContainer  = document.getElementById("player-container");
 const videoEl          = document.getElementById("videoEl");
 const qualitySelect    = document.getElementById("quality-select");
 const speedSelect      = document.getElementById("speed-select");
+const vodSelectors     = document.getElementById("vod-selectors");
 const statQuality      = document.getElementById("stat-quality");
 const statBuffer       = document.getElementById("stat-buffer");
 const statBitrate      = document.getElementById("stat-bitrate");
@@ -21,11 +19,13 @@ const titleEl          = document.getElementById("video-title");
 const descCard         = document.getElementById("desc-card");
 const descEl           = document.getElementById("video-description");
 const bufferingSpinner = document.getElementById("buffering-spinner");
+const spinnerLabel     = document.getElementById("spinner-label");
 const replayOverlay    = document.getElementById("replay-overlay");
 const overlayReplayBtn = document.getElementById("overlay-replay-btn");
 const errorOverlay     = document.getElementById("error-overlay");
 const errorOverlayMsg  = document.getElementById("error-overlay-msg");
 const retryBtn         = document.getElementById("retry-btn");
+const headerLivePill   = document.getElementById("header-live-pill");
 
 const btnPlay       = document.getElementById("btn-play");
 const btnReplay     = document.getElementById("btn-replay");
@@ -38,52 +38,39 @@ const btnPip        = document.getElementById("btn-pip");
 const btnFullscreen = document.getElementById("btn-fullscreen");
 const timeDisplay   = document.getElementById("time-display");
 
-// ── Read video ID from URL query string ───────────────────────────────────────
-const params  = new URLSearchParams(window.location.search);
-const videoId = params.get("id");
+// ── Read mode & ID from URL query string ──────────────────────────────────────
+const params       = new URLSearchParams(window.location.search);
+const mode         = params.get("mode") === "live" ? "live" : "vod";
+const videoId      = params.get("id");
+const liveSessionQ = params.get("session");
 
-if (!videoId) {
+if (mode === "vod" && !videoId) {
   document.body.innerHTML = '<p style="color:#f87171;padding:2rem">No video ID specified. <a href="index.html" style="color:#3b82f6">Go back</a></p>';
   throw new Error("No video ID");
 }
 
+function getApiBase() {
+  if (window.EDGESTREAM_CONFIG && window.EDGESTREAM_CONFIG.apiBase) {
+    return window.EDGESTREAM_CONFIG.apiBase.replace(/\/+$/, "");
+  }
+  return window.location.origin;
+}
+
 // ── Shared state (read by metrics.js) ─────────────────────────────────────────
 window.edgeStream = {
+  mode,
   videoId,
   hls: null,
+  webrtc: null,
   sessionId: crypto.randomUUID(),
   lastFragDuration: 0,
   lastFragSpeed: 0,
 };
 
-let activeBaseUrl = EDGE_URL;
+const activeBaseUrl = getApiBase();
 let statsInterval = null;
-
-function getCandidateBases() {
-  const bases = [EDGE_URL, ORIGIN_URL];
-  if (window.location.protocol.startsWith("http") && !bases.includes(window.location.origin)) {
-    bases.push(window.location.origin);
-  }
-  return bases;
-}
-
-async function resolveStreamBase() {
-  for (const base of getCandidateBases()) {
-    try {
-      const res = await fetch(`${base}/hls/${encodeURIComponent(videoId)}/master.m3u8`, {
-        method: "GET",
-        signal: AbortSignal.timeout(2500),
-      });
-      if (res.ok) {
-        return { base, label: base === EDGE_URL ? "Edge" : "Origin" };
-      }
-    } catch (_) {
-      // Try next base
-    }
-  }
-  const fallback = window.location.protocol.startsWith("http") ? window.location.origin : ORIGIN_URL;
-  return { base: fallback, label: "Origin" };
-}
+let livePollInterval = null;
+let trackedLiveSessionId = liveSessionQ || null;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function formatTime(sec) {
@@ -103,24 +90,215 @@ function updateMuteButton() {
 }
 
 function updateTimeDisplay() {
+  if (mode === "live") {
+    timeDisplay.textContent = "LIVE";
+    return;
+  }
   timeDisplay.textContent = `${formatTime(videoEl.currentTime)} / ${formatTime(videoEl.duration)}`;
 }
 
+function showSpinner(label = "") {
+  spinnerLabel.textContent = label;
+  bufferingSpinner.style.display = "flex";
+}
+
+function hideSpinner() {
+  spinnerLabel.textContent = "";
+  bufferingSpinner.style.display = "none";
+}
+
+function showStateOverlay(message, isError = true) {
+  hideSpinner();
+  errorOverlayMsg.textContent = message;
+  errorOverlayMsg.className = isError ? "overlay-msg" : "overlay-msg overlay-info";
+  errorOverlay.style.display = "flex";
+}
+
 function replayVideo() {
+  if (mode === "live") return;
   replayOverlay.style.display = "none";
   errorOverlay.style.display = "none";
   videoEl.currentTime = 0;
   videoEl.play().catch(() => {});
 }
 
-// ── Load video metadata ───────────────────────────────────────────────────────
-async function loadVideoMeta() {
-  for (const base of getCandidateBases().slice().reverse()) {
+// ── Live WebRTC/WHEP mode ─────────────────────────────────────────────────────
+function configureLiveUi() {
+  headerLivePill.style.display = "inline-flex";
+  btnReplay.style.display = "none";
+  btnRew.style.display = "none";
+  btnFwd.style.display = "none";
+  btnLoop.style.display = "none";
+  vodSelectors.style.display = "none";
+  timeDisplay.textContent = "LIVE";
+  statQuality.textContent = "Stream: Live";
+  statBuffer.textContent = "Mode: WebRTC";
+  statBitrate.textContent = "Latency: Real-time";
+  statCache.textContent = "Source: WHEP";
+}
+
+function teardownWebRtc() {
+  if (window.edgeStream.webrtc) {
+    window.edgeStream.webrtc.stop(false);
+    window.edgeStream.webrtc = null;
+  }
+  if (videoEl.srcObject) {
+    videoEl.srcObject = null;
+  }
+}
+
+async function fetchLiveState() {
+  const qs = trackedLiveSessionId ? `?session_id=${encodeURIComponent(trackedLiveSessionId)}` : "";
+  const res = await fetch(`${activeBaseUrl}/live/current${qs}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function applyLiveMetadata(session) {
+  if (!session) return;
+  trackedLiveSessionId = session.session_id;
+  document.title = `${session.title} (LIVE) — EdgeStream AI`;
+  titleEl.textContent = session.title;
+  if (session.description) {
+    descEl.textContent = session.description;
+    descCard.style.display = "block";
+  } else {
+    descCard.style.display = "none";
+  }
+}
+
+async function connectWebRtcViewer(liveData) {
+  teardownWebRtc();
+  errorOverlay.style.display = "none";
+  showSpinner("Connecting to live stream…");
+  statCache.textContent = "Source: Connecting…";
+
+  const client = new window.EdgeStreamWebRtcClient({
+    url: liveData.whep_url,
+    direction: "read",
+    iceServers: liveData.ice_servers || [],
+    videoEl,
+    onStateChange: async (state) => {
+      if (state === "connected") {
+        hideSpinner();
+        errorOverlay.style.display = "none";
+        statBuffer.textContent = "State: Connected";
+        try {
+          await videoEl.play();
+        } catch (_) {
+          // Autoplay with audio may be blocked; fall back to muted playback so video starts immediately.
+          videoEl.muted = true;
+          updateMuteButton();
+          videoEl.play().catch(() => {});
+        }
+      } else if (state === "failed") {
+        statBuffer.textContent = "State: Failed";
+        showStateOverlay("WebRTC playback connection failed. Try again or check network/TURN connectivity.", true);
+      } else if (state === "disconnected") {
+        statBuffer.textContent = "State: Reconnecting…";
+        showSpinner("Live connection interrupted…");
+      }
+    },
+    onIcePath: (kind) => {
+      const label = kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct");
+      statCache.textContent = `Source: WebRTC (${label})`;
+    },
+    onError: (err) => {
+      showStateOverlay(err.message || "Failed to connect to live broadcast.", true);
+    },
+  });
+
+  window.edgeStream.webrtc = client;
+  try {
+    await client.start();
+  } catch (err) {
+    teardownWebRtc();
+    showStateOverlay(err.message || "Could not start live WebRTC playback.", true);
+  }
+}
+
+async function initLivePlayer() {
+  configureLiveUi();
+  errorOverlay.style.display = "none";
+  showSpinner("Checking live broadcast status…");
+
+  if (livePollInterval) clearInterval(livePollInterval);
+
+  let state;
+  try {
+    state = await fetchLiveState();
+  } catch (_) {
+    showStateOverlay("Could not reach the server to check live broadcast status.", true);
+    return;
+  }
+
+  if (state.active && state.session) {
+    applyLiveMetadata(state.session);
+    if (state.status === "live") {
+      await connectWebRtcViewer(state);
+    } else if (state.status === "starting") {
+      showSpinner("Broadcast is starting — waiting for broadcaster camera…");
+      statBuffer.textContent = "State: Starting";
+    }
+  } else if (state.status === "ended") {
+    applyLiveMetadata(state.session);
+    headerLivePill.style.display = "none";
+    statBuffer.textContent = "State: Ended";
+    showStateOverlay("This live broadcast has ended.", false);
+    return;
+  } else if (state.status === "failed") {
+    applyLiveMetadata(state.session);
+    headerLivePill.style.display = "none";
+    statBuffer.textContent = "State: Failed";
+    showStateOverlay(state.session?.error_msg || "This live broadcast failed to start.", true);
+    return;
+  } else {
+    headerLivePill.style.display = "none";
+    titleEl.textContent = "No Live Broadcast";
+    statBuffer.textContent = "State: Offline";
+    showStateOverlay("No live broadcast is currently active.", false);
+    return;
+  }
+
+  // Keep viewer synchronized with broadcaster start/end/disconnect states.
+  livePollInterval = setInterval(async () => {
     try {
-      const res = await fetch(`${base}/videos/${encodeURIComponent(videoId)}`, {
-        signal: AbortSignal.timeout(2500),
-      });
-      if (!res.ok) continue;
+      const latest = await fetchLiveState();
+      if (latest.active && latest.session) {
+        applyLiveMetadata(latest.session);
+        if (latest.status === "live" && !window.edgeStream.webrtc) {
+          await connectWebRtcViewer(latest);
+        }
+      } else {
+        clearInterval(livePollInterval);
+        livePollInterval = null;
+        teardownWebRtc();
+        headerLivePill.style.display = "none";
+        if (latest.status === "failed") {
+          statBuffer.textContent = "State: Failed";
+          showStateOverlay(latest.session?.error_msg || "Live broadcast failed.", true);
+        } else {
+          statBuffer.textContent = "State: Ended";
+          showStateOverlay("This live broadcast has ended.", false);
+        }
+      }
+    } catch (_) {
+      // Poll silently; WebRTC connection stays active unless signaling/media fails.
+    }
+  }, 3000);
+}
+
+// ── VOD HLS mode (existing behavior preserved) ────────────────────────────────
+async function loadVideoMeta() {
+  try {
+    const res = await fetch(`${activeBaseUrl}/videos/${encodeURIComponent(videoId)}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok) {
       const meta = await res.json();
       document.title = `${meta.title} — EdgeStream AI`;
       titleEl.textContent = meta.title;
@@ -129,39 +307,31 @@ async function loadVideoMeta() {
         descCard.style.display = "block";
       }
       return;
-    } catch (_) {
-      // Try next
     }
-  }
+  } catch (_) {}
   titleEl.textContent = "Video";
 }
 
-// ── Initialise hls.js ─────────────────────────────────────────────────────────
-async function initPlayer() {
+async function initVodPlayer() {
   errorOverlay.style.display = "none";
   replayOverlay.style.display = "none";
-  bufferingSpinner.style.display = "flex";
+  showSpinner("Loading video…");
 
   if (window.edgeStream.hls) {
     window.edgeStream.hls.destroy();
     window.edgeStream.hls = null;
   }
 
-  const resolved = await resolveStreamBase();
-  activeBaseUrl = resolved.base;
-  statCache.textContent = `Source: ${resolved.label}`;
-
+  statCache.textContent = "Source: Edge/Origin";
   const hlsUrl = `${activeBaseUrl}/hls/${encodeURIComponent(videoId)}/master.m3u8`;
 
   if (!Hls.isSupported()) {
     if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
       videoEl.src = hlsUrl;
-      bufferingSpinner.style.display = "none";
+      hideSpinner();
       return;
     }
-    bufferingSpinner.style.display = "none";
-    errorOverlayMsg.textContent = "Your browser does not support HLS playback.";
-    errorOverlay.style.display = "flex";
+    showStateOverlay("Your browser does not support HLS playback.", true);
     return;
   }
 
@@ -179,7 +349,7 @@ async function initPlayer() {
   hls.attachMedia(videoEl);
 
   hls.on(Hls.Events.MANIFEST_PARSED, () => {
-    bufferingSpinner.style.display = "none";
+    hideSpinner();
     const levels = hls.levels;
     qualitySelect.innerHTML = '<option value="-1">Auto (ABR)</option>';
 
@@ -190,8 +360,6 @@ async function initPlayer() {
       opt.textContent = label;
       qualitySelect.appendChild(opt);
     });
-
-    document.getElementById("risk-indicator").style.display = "flex";
   });
 
   hls.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
@@ -216,13 +384,11 @@ async function initPlayer() {
   hls.on(Hls.Events.ERROR, (event, data) => {
     if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
         data.details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL) {
-      bufferingSpinner.style.display = "flex";
+      showSpinner();
     }
     if (data.fatal) {
-      bufferingSpinner.style.display = "none";
       console.error("Fatal hls.js error:", data.type, data.details);
-      errorOverlayMsg.textContent = `Playback error (${data.details}).`;
-      errorOverlay.style.display = "flex";
+      showStateOverlay(`Playback error (${data.details}).`, true);
     }
   });
 
@@ -253,16 +419,16 @@ videoEl.addEventListener("play", () => {
 });
 videoEl.addEventListener("pause", updatePlayButton);
 videoEl.addEventListener("playing", () => {
-  bufferingSpinner.style.display = "none";
+  hideSpinner();
   replayOverlay.style.display = "none";
   updatePlayButton();
 });
 videoEl.addEventListener("waiting", () => {
-  bufferingSpinner.style.display = "flex";
+  if (mode === "vod") showSpinner();
 });
 videoEl.addEventListener("ended", () => {
-  bufferingSpinner.style.display = "none";
-  if (!videoEl.loop) {
+  hideSpinner();
+  if (mode === "vod" && !videoEl.loop) {
     replayOverlay.style.display = "flex";
   }
   updatePlayButton();
@@ -276,7 +442,7 @@ videoEl.addEventListener("volumechange", () => {
 
 // ── Button & Control handlers ─────────────────────────────────────────────────
 btnPlay.addEventListener("click", () => {
-  if (videoEl.ended) {
+  if (mode === "vod" && videoEl.ended) {
     replayVideo();
   } else if (videoEl.paused) {
     videoEl.play().catch(() => {});
@@ -287,13 +453,21 @@ btnPlay.addEventListener("click", () => {
 
 btnReplay.addEventListener("click", replayVideo);
 overlayReplayBtn.addEventListener("click", replayVideo);
-retryBtn.addEventListener("click", initPlayer);
+retryBtn.addEventListener("click", () => {
+  if (mode === "live") {
+    initLivePlayer();
+  } else {
+    initVodPlayer();
+  }
+});
 
 btnRew.addEventListener("click", () => {
+  if (mode === "live") return;
   videoEl.currentTime = Math.max(0, videoEl.currentTime - 10);
 });
 
 btnFwd.addEventListener("click", () => {
+  if (mode === "live") return;
   const max = Number.isFinite(videoEl.duration) ? videoEl.duration : videoEl.currentTime + 10;
   videoEl.currentTime = Math.min(max, videoEl.currentTime + 10);
 });
@@ -312,6 +486,7 @@ volumeSlider.addEventListener("input", () => {
 });
 
 btnLoop.addEventListener("click", () => {
+  if (mode === "live") return;
   videoEl.loop = !videoEl.loop;
   btnLoop.classList.toggle("active", videoEl.loop);
 });
@@ -356,6 +531,7 @@ qualitySelect.addEventListener("change", () => {
 });
 
 speedSelect.addEventListener("change", () => {
+  if (mode === "live") return;
   videoEl.playbackRate = parseFloat(speedSelect.value);
 });
 
@@ -366,7 +542,7 @@ document.addEventListener("keydown", (e) => {
   if (key === " " || key === "k") {
     e.preventDefault();
     btnPlay.click();
-  } else if (key === "r") {
+  } else if (key === "r" && mode === "vod") {
     e.preventDefault();
     replayVideo();
   } else if (key === "m") {
@@ -375,16 +551,28 @@ document.addEventListener("keydown", (e) => {
   } else if (key === "f") {
     e.preventDefault();
     btnFullscreen.click();
-  } else if (e.key === "ArrowLeft") {
+  } else if (e.key === "ArrowLeft" && mode === "vod") {
     e.preventDefault();
     videoEl.currentTime = Math.max(0, videoEl.currentTime - 5);
-  } else if (e.key === "ArrowRight") {
+  } else if (e.key === "ArrowRight" && mode === "vod") {
     e.preventDefault();
     const max = Number.isFinite(videoEl.duration) ? videoEl.duration : videoEl.currentTime + 5;
     videoEl.currentTime = Math.min(max, videoEl.currentTime + 5);
   }
 });
 
+// Cleanup WebRTC WHEP session when viewer leaves page
+window.addEventListener("pagehide", () => {
+  if (window.edgeStream.webrtc) {
+    window.edgeStream.webrtc.stop(true);
+    window.edgeStream.webrtc = null;
+  }
+});
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
-loadVideoMeta();
-initPlayer();
+if (mode === "live") {
+  initLivePlayer();
+} else {
+  loadVideoMeta();
+  initVodPlayer();
+}

@@ -1,93 +1,132 @@
-# Edge Server Setup — Laptop B
+# Edge Server & Live Media Deployment
 
-This machine runs Nginx as a caching reverse proxy between browsers and the origin server.
+The `edge-server/` stack runs **Nginx** (HTTPS termination, VOD HLS disk cache, no-cache live signaling proxy), **MediaMTX** (`bluenviron/mediamtx:1.12.0`, WebRTC WHIP/WHEP), and **Coturn** (`coturn/coturn:4.6.2-r13-alpine`, STUN/TURN relay).
 
-**Laptop B IP:** `192.168.1.20` (update in nginx.conf if different)
-**Origin IP:**   `192.168.1.10:8000` (update `proxy_pass` in nginx.conf)
-
----
-
-## Option A — Linux (Recommended)
-
-```bash
-# Install Nginx
-sudo apt update && sudo apt install -y nginx
-
-# Copy config
-sudo cp nginx.conf /etc/nginx/nginx.conf
-
-# Create cache directory
-sudo mkdir -p /var/cache/nginx/edgestream
-sudo chown -R www-data:www-data /var/cache/nginx/edgestream
-
-# Test configuration
-sudo nginx -t
-
-# Start / restart
-sudo systemctl enable nginx
-sudo systemctl restart nginx
-
-# Verify
-curl -s http://localhost/edge-health
-```
+> **Security Notice — Unauthenticated Admin Endpoints:**
+> Admin upload, video deletion, and live-broadcast control routes (`/admin/*` and `/static/admin.html`) currently have **no authentication**. If you expose the edge HTTPS site to the public Internet, anyone who can reach those routes can upload/delete VODs or start/stop live broadcasts. Restrict `/admin/*` and `/static/admin.html` at your firewall, VPN/Tailscale ACL, or reverse-proxy layer before exposing the site publicly.
 
 ---
 
-## Option B — Windows (Docker Desktop)
+## 1. Prerequisites: DNS, Public Hostname & TLS
+
+Browser `getUserMedia()` (camera & microphone) and modern WebRTC require a **secure HTTPS context** on a real hostname:
+
+1. **Public hostname & DNS:** Point an `A` / `AAAA` DNS record (for example, `stream.example.com`) to the Edge host's public IPv4/IPv6 address, and ensure NAT/firewall rules route traffic to the Edge host.
+2. **TLS certificates:** Place `fullchain.pem` and `privkey.pem` (from Let's Encrypt / Certbot or your CA) in the directory configured by `TLS_CERT_DIR` (default `./certs`).
+3. **Optional Tailscale backbone:** You can run Origin (`origin-server/`) and AI Monitoring (`ai-monitoring-server/`) on separate machines behind NAT and connect the Edge host to them over Tailscale (see [Tailscale Setup](#4-tailscale-setup)).
+   - Note: `tailscale funnel` only proxies TCP/HTTPS and does **not** forward WebRTC/TURN UDP ports (`8189/udp`, `3478/udp`, `49152-49200/udp`). Public Internet viewers require a publicly reachable Edge host or VPS with those UDP/TCP ports open.
+
+---
+
+## 2. Required Ports & Firewall Rules
+
+### Publicly Exposed (Edge Host)
+
+| Port / Protocol | Service | Purpose |
+|---|---|---|
+| `80/tcp` | Nginx | Redirects HTTP to HTTPS (serves `/edge-health` locally) |
+| `443/tcp` | Nginx | Public HTTPS site, VOD HLS delivery, WHIP/WHEP signaling (`/webrtc/`), live status (`/live/current`) |
+| `8189/udp`, `8189/tcp` | MediaMTX | WebRTC ICE media transport (host/UDP/TCP) |
+| `3478/udp`, `3478/tcp` | Coturn | STUN & TURN relay signaling/media |
+| `5349/tcp` | Coturn | TURNS (TURN over TLS, enabled automatically when `TLS_CERT_DIR` certs are present) |
+| `49152-49200/udp` | Coturn | TURN UDP media relay allocation range (`TURN_MIN_PORT`–`TURN_MAX_PORT`) |
+
+### Kept Private (Never Exposed Through Nginx)
+
+| Port / Protocol | Service | Purpose |
+|---|---|---|
+| `8000/tcp` | Origin FastAPI | Origin API & `/internal/mediamtx/*` (Nginx explicitly returns `403` for `/internal/`) |
+| `9997/tcp` | MediaMTX Control API | Bound to `MEDIAMTX_API_BIND` (`127.0.0.1` or private Tailscale IP); queried only by Origin |
+| `8889/tcp` | MediaMTX HTTP | Internal Docker network only; proxied strictly via Nginx `/webrtc/` |
+
+---
+
+## 3. Environment Configuration
+
+Copy the example environment files and fill in real values (never commit `.env` or secrets):
+
+- `edge-server/.env.example` → `edge-server/.env`
+- `origin-server/.env.example` → `origin-server/.env`
+
+Key variables:
+- `PUBLIC_HOSTNAME`: Public HTTPS hostname (e.g. `stream.example.com`).
+- `TLS_CERT_DIR`: Host directory containing `fullchain.pem` and `privkey.pem`.
+- `ORIGIN_UPSTREAM`: `host.docker.internal:8000` (single-host) or `<origin-tailscale-ip>:8000` (multi-host).
+- `MEDIAMTX_API_BIND`: `127.0.0.1` (single-host) or Edge Tailscale IP (multi-host). Never `0.0.0.0` on a public interface.
+- `MEDIAMTX_API_URL` (on Origin): `http://127.0.0.1:9997` (single-host) or `http://<edge-tailscale-ip>:9997`.
+- `WEBRTC_ADDITIONAL_HOSTS`: Public IP and/or hostname advertised in MediaMTX WebRTC ICE candidates.
+- `TURN_HOST`, `TURN_REALM`, `TURN_EXTERNAL_IP`: Public hostname / IP for Coturn relay candidates.
+- `TURN_SHARED_SECRET`: Random secret (`openssl rand -hex 32`) shared identically between `origin-server/.env` and `edge-server/.env` for time-limited HMAC-SHA1 TURN credentials.
+- `TURN_MIN_PORT` / `TURN_MAX_PORT`: UDP relay port range (`49152`–`49200`).
+
+> **TURN Relay Behavior:** When direct peer-to-server WebRTC UDP connectivity fails (symmetric NAT, strict corporate/mobile firewalls), WebRTC falls back to relaying media through Coturn (`turn:` / `turns:`), which increases Edge bandwidth usage.
+
+---
+
+## 4. Tailscale Setup
+
+Tailscale provides encrypted private networking between Origin, Edge, and AI Monitoring across separate networks without hard-coded LAN IPs:
 
 ```powershell
-# Prerequisite: Docker Desktop is running
-
-cd D:\Edgestream\edge-server
-
-# Start edge server in background
-docker compose up -d
-
-# Verify
-curl http://localhost/edge-health
-
-# View logs
-docker compose logs -f nginx-edge
+# On Windows (from repo root)
+.\scripts\setup-tailscale.ps1 -FetchCert
 ```
-
----
-
-## Verify Cache is Working
 
 ```bash
-# First request — should return X-Cache-Status: MISS
-curl -I http://192.168.1.20/hls/{VIDEO_ID}/seg_00001_360p.ts
-
-# Second request — should return X-Cache-Status: HIT
-curl -I http://192.168.1.20/hls/{VIDEO_ID}/seg_00001_360p.ts
+# On Linux/macOS (from repo root)
+FETCH_CERT=true ./scripts/setup-tailscale.sh
 ```
 
-Replace `{VIDEO_ID}` with an actual video ID from the admin UI on Laptop A.
+For multi-machine deployments (for example, Origin on Laptop A behind home Wi-Fi and Edge on a VPS/Laptop B):
+1. Install and sign into Tailscale on Origin, Edge, and (optionally) AI Monitoring.
+2. On Edge, run `.\scripts\setup-tailscale.ps1 -OriginHost <origin-tailscale-ip> -AiHost <ai-tailscale-ip> -MultiHostEdge` (then update `PUBLIC_HOSTNAME`, `TURN_HOST`, `TURN_EXTERNAL_IP`, and `WEBRTC_ADDITIONAL_HOSTS` to your public domain/IP and place CA certs in `edge-server/certs/`).
+3. On Origin, set `MEDIAMTX_API_URL=http://<edge-tailscale-ip>:9997` and `TURN_SHARED_SECRET` to match Edge.
 
 ---
 
-## Troubleshooting
+## 5. Startup Order
 
-| Symptom | Fix |
-|---|---|
-| CORS error in browser | Verify CORS headers in nginx.conf; check `add_header Access-Control-Allow-Origin '*'` |
-| 502 Bad Gateway | Origin server (Laptop A) is not running or IP is wrong in nginx.conf |
-| Cache never shows HIT | Check `proxy_no_cache` directive; master.m3u8 intentionally never caches |
-| Connection refused on port 80 | Firewall is blocking port 80 — allow it on Laptop B |
+1. **Start Origin Server:**
+   ```powershell
+   cd D:\Edgestream\origin-server
+   .\run.ps1
+   ```
+   Verify Origin health locally: `http://127.0.0.1:8000/health`
+
+2. *(Optional)* **Start AI & Monitoring Server:**
+   ```powershell
+   cd D:\Edgestream\ai-monitoring-server
+   .\run.ps1
+   ```
+
+3. **Start Edge Stack (Nginx + MediaMTX + Coturn):**
+   ```powershell
+   cd D:\Edgestream\edge-server
+   docker compose up -d
+   ```
+   Verify Edge health: `curl -s http://localhost/edge-health`
 
 ---
 
-## Firewall (Windows Laptop B with Docker)
+## 6. Caching Verification & Browser Smoke-Check Procedure
 
-```powershell
-# Allow inbound port 80 from LAN
-New-NetFirewallRule -DisplayName "EdgeStream Edge Port 80" `
-    -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow
-```
+### Caching Verification
+- **Live endpoints must never cache:**
+  ```bash
+  curl -Ik https://<PUBLIC_HOSTNAME>/live/current
+  # Expect: Cache-Control: no-store, no-cache, must-revalidate
+  # Expect: X-Cache-Status: BYPASS
+  ```
+- **VOD HLS segments must still cache:**
+  ```bash
+  curl -Ik https://<PUBLIC_HOSTNAME>/hls/<VIDEO_ID>/seg_00000_360p.ts
+  # 1st request: X-Cache-Status: MISS
+  # 2nd request: X-Cache-Status: HIT
+  ```
 
-## Firewall (Linux Laptop B)
-
-```bash
-sudo ufw allow 80/tcp
-sudo ufw reload
-```
+### Browser Smoke-Check (HTTPS)
+1. **No-live-stream state:** Open `https://<PUBLIC_HOSTNAME>/static/viewer/index.html`. Verify the Live Broadcast banner displays `OFFLINE` ("No live broadcast is active right now") and uploaded VODs appear and play via HLS.
+2. **Admin permission & publish:** Open `https://<PUBLIC_HOSTNAME>/static/admin.html`. Confirm the browser does **not** request camera/mic on page load. Enter a broadcast title and click **Start Broadcast**; grant camera/microphone permission and verify state transitions `starting` → `live` with local preview active.
+3. **Cross-network viewer playback & <5s delay:** From a device on another network (e.g. cellular/mobile data), open `https://<PUBLIC_HOSTNAME>/static/viewer/index.html`, click **Watch Live →**, and verify live audio/video plays. Measure glass-to-glass latency (e.g. stopwatch in front of camera vs. viewer screen) and confirm it is under 5 seconds.
+4. **TURN fallback test:** Block UDP `8189` on the viewer network/firewall (or test from a symmetric-NAT mobile/restrictive network) and verify the player's `Source:` badge reports `WebRTC (TURN Relay)` and playback succeeds.
+5. **Unexpected disconnect & ephemeral cleanup:** Close the admin tab or disable network mid-stream; confirm viewer transitions to "This live broadcast has ended" and no live recording appears in the VOD catalogue.

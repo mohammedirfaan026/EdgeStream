@@ -1,57 +1,103 @@
 /**
- * catalogue.js — Fetches the video list and renders the catalogue grid on index.html.
+ * catalogue.js — Fetches active live broadcast state and uploaded VOD list on index.html.
  *
- * Requests go through the EDGE server (Laptop B) first so the response is cached.
- * If the edge server is unreachable, falls back to origin (Laptop A / current origin).
+ * Uses same-origin HTTPS/HTTP requests so public HTTPS deployments avoid
+ * mixed-content errors. Live status is always fetched with cache: "no-store".
  */
 
-// ── Configuration ─────────────────────────────────────────────────────────────
-const EDGE_URL   = "http://10.1.3.101";       // Laptop B — edge server (Nginx)
-const ORIGIN_URL = "http://10.1.4.216:8000";  // Laptop A — origin server / direct fallback
-
-const grid        = document.getElementById("video-grid");
-const errorMsg    = document.getElementById("error-msg");
-const searchInput = document.getElementById("search-input");
-const refreshBtn  = document.getElementById("refresh-btn");
+const grid           = document.getElementById("video-grid");
+const errorMsg       = document.getElementById("error-msg");
+const searchInput    = document.getElementById("search-input");
+const refreshBtn     = document.getElementById("refresh-btn");
+const liveSlot       = document.getElementById("live-slot");
+const liveStatusHint = document.getElementById("live-status-hint");
 
 let allVideos = [];
+let lastLiveSnapshot = "";
 
-function getCandidateBases() {
-  const bases = [EDGE_URL, ORIGIN_URL];
-  if (window.location.protocol.startsWith("http") && !bases.includes(window.location.origin)) {
-    bases.push(window.location.origin);
+function getApiBase() {
+  if (window.EDGESTREAM_CONFIG && window.EDGESTREAM_CONFIG.apiBase) {
+    return window.EDGESTREAM_CONFIG.apiBase.replace(/\/+$/, "");
   }
-  return bases;
+  return window.location.origin;
 }
 
-// ── Fetch and render video list ───────────────────────────────────────────────
-async function loadCatalogue() {
-  errorMsg.style.display = "none";
-  grid.innerHTML = '<div class="loading-msg">Loading videos…</div>';
-
-  let videos = null;
-
-  for (const base of getCandidateBases()) {
-    try {
-      const res = await fetch(`${base}/videos`, { signal: AbortSignal.timeout(2500) });
-      if (res.ok) {
-        videos = await res.json();
-        break;
-      }
-    } catch (_) {
-      // Try next endpoint
-    }
+// ── Live broadcast banner ─────────────────────────────────────────────────────
+async function loadLiveStatus() {
+  const base = getApiBase();
+  try {
+    const res = await fetch(`${base}/live/current`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const snap = JSON.stringify(data);
+    if (snap === lastLiveSnapshot) return;
+    lastLiveSnapshot = snap;
+    renderLiveSlot(data);
+  } catch (_) {
+    liveStatusHint.textContent = "Unavailable";
+    liveSlot.innerHTML = '<div class="live-empty-card">Could not check live broadcast status right now.</div>';
   }
+}
 
-  if (videos === null) {
-    grid.innerHTML = "";
-    errorMsg.textContent = "Could not reach the video server. Check that Origin/Edge servers are running.";
-    errorMsg.style.display = "block";
+function renderLiveSlot(data) {
+  if (data && data.active && data.session) {
+    const s = data.session;
+    const isLive = data.status === "live";
+    liveStatusHint.textContent = isLive ? "On Air" : "Starting";
+    const href = `player.html?mode=live&session=${encodeURIComponent(s.session_id)}`;
+    const startedText = s.started_at
+      ? `Started ${escHtml(s.started_at.replace("T", " ").slice(0, 19))} UTC`
+      : "Connecting publisher…";
+
+    liveSlot.innerHTML = `
+      <a class="live-banner-card ${isLive ? "is-live" : "is-starting"}" href="${href}">
+        <div class="live-banner-badge-wrap">
+          <span class="live-pill ${isLive ? "live-pill-on" : "live-pill-starting"}">
+            ${isLive ? "● LIVE" : "◐ STARTING"}
+          </span>
+          <span class="live-proto-tag">WebRTC · Low Latency</span>
+        </div>
+        <div class="live-banner-body">
+          <div class="live-banner-title">${escHtml(s.title)}</div>
+          ${s.description ? `<div class="live-banner-desc">${escHtml(s.description)}</div>` : ""}
+          <div class="live-banner-meta">${startedText} · Ephemeral (not recorded)</div>
+        </div>
+        <div class="live-banner-cta">
+          <span class="ctrl-btn primary">${isLive ? "Watch Live →" : "Open Live Player →"}</span>
+        </div>
+      </a>`;
     return;
   }
 
-  allVideos = videos;
-  renderCatalogue();
+  liveStatusHint.textContent = "Offline";
+  liveSlot.innerHTML = `
+    <div class="live-empty-card">
+      <span class="live-pill live-pill-off">OFFLINE</span>
+      <span>No live broadcast is active right now. Uploaded videos remain available below.</span>
+    </div>`;
+}
+
+// ── Fetch and render VOD video list ───────────────────────────────────────────
+async function loadCatalogue() {
+  errorMsg.style.display = "none";
+  const base = getApiBase();
+
+  try {
+    const res = await fetch(`${base}/videos`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    allVideos = await res.json();
+    renderCatalogue();
+  } catch (_) {
+    grid.innerHTML = "";
+    errorMsg.textContent = "Could not reach the video server. Check that Origin/Edge servers are running.";
+    errorMsg.style.display = "block";
+  }
 }
 
 function renderCatalogue() {
@@ -114,10 +160,12 @@ searchInput.addEventListener("input", renderCatalogue);
 refreshBtn.addEventListener("click", async () => {
   refreshBtn.disabled = true;
   refreshBtn.textContent = "Refreshing…";
-  await loadCatalogue();
+  await Promise.all([loadLiveStatus(), loadCatalogue()]);
   refreshBtn.disabled = false;
   refreshBtn.textContent = "Refresh";
 });
 
 // ── Start ─────────────────────────────────────────────────────────────────────
+loadLiveStatus();
 loadCatalogue();
+setInterval(loadLiveStatus, 5000);
