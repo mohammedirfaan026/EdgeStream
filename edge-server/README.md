@@ -50,6 +50,9 @@ curl http://localhost/edge-health
 docker compose logs -f nginx-edge
 ```
 
+The Edge serves viewer assets from the repository's `viewer-frontend/` directory.
+The catalogue, VOD, and live signaling requests continue through Nginx to Origin.
+
 The Compose stack also starts MediaMTX and coturn. Before starting it, create
 `edge-server/.env` with `MEDIAMTX_API_BIND` set to this Edge laptop's Tailscale
 IPv4 address and `TURN_SHARED_SECRET` set to the same secret used by the Origin.
@@ -92,6 +95,11 @@ cd edge-server
 
 Open `http://<edge-ip>/` to load the viewer hosted locally by Nginx. Video metadata
 and HLS requests (`/videos` and `/hls/`) continue to proxy to the configured origin.
+The viewer's **Watch Live** page polls the Origin status endpoint at
+`/live/current` and connects to the returned WHEP URL. The status response
+should provide `active`, `session`, `whep_url`, and `ice_servers`; an active
+stream's `whep_url` must be a same-origin path under `/live/`. The Edge never
+caches `/live/` responses.
 
 For a temporary public HTTPS link, run:
 
@@ -99,8 +107,14 @@ For a temporary public HTTPS link, run:
 & "${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe" tunnel --url http://127.0.0.1:8081
 ```
 
-Share the `trycloudflare.com` URL it prints. Keep the tunnel process running; the
-URL changes when it stops. The public listener exposes viewer and video routes only.
+The native Nginx configuration exposes the restricted listener on
+`127.0.0.1:8081` for the tunnel. Share the `trycloudflare.com` URL it prints.
+Keep the tunnel process running; the URL changes when it stops. The public
+listener exposes the viewer, VOD routes, and `/live/` signaling routes only; the
+Origin's admin/API routes are not available through this listener. Cloudflare
+Tunnel carries WHEP HTTP signaling, not WebRTC media packets. Public viewers
+also need publicly reachable ICE/TURN servers in `ice_servers`; the Edge coturn
+listener bound to Tailscale is not publicly reachable through the tunnel.
 
 ---
 

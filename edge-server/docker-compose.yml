@@ -8,6 +8,7 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs:/etc/nginx/certs:ro
+      - ../viewer-frontend:/usr/share/nginx/html/static/viewer:ro
       - nginx_cache:/var/cache/nginx/edgestream
       - ./logs:/var/log/nginx
     restart: unless-stopped

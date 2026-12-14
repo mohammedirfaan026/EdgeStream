@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EdgeStream AI — Live</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="index.html" class="back-link">← Videos</a>
+      <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
+      <p class="tagline">Live from Origin</p>
+    </div>
+  </header>
+
+  <main class="player-page">
+    <div class="player-wrap">
+      <div class="player-container">
+        <video id="live-video" class="video-el" controls autoplay muted playsinline></video>
+      </div>
+      <div class="player-info-bar">
+        <span class="player-title">Origin Live Stream</span>
+        <span id="live-status" class="stat-badge" role="status" aria-live="polite">Connecting…</span>
+        <button id="retry-live" class="ctrl-btn" type="button" hidden>Retry</button>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/live.js"></script>
+</body>
+</html>
