@@ -1,12 +1,11 @@
 /**
- * player.js — Initialises hls.js, loads the video stream (Edge first with Origin fallback),
+ * player.js — Initialises hls.js, loads the video stream from the current server,
  * manages all player buttons/controls (play/pause, replay, seek, mute/volume, speed,
  * quality, loop, PiP, fullscreen), and exposes shared state for metrics.js.
  */
 
 // ── Configuration ─────────────────────────────────────────────────────────────
-const EDGE_URL   = "http://10.1.3.101";      // Laptop B — edge server (Nginx)
-const ORIGIN_URL = "http://10.1.4.216:8000"; // Laptop A — origin server
+const API_BASE_URL = window.location.origin;
 
 // ── DOM references ────────────────────────────────────────────────────────────
 const playerContainer  = document.getElementById("player-container");
@@ -48,23 +47,26 @@ if (!videoId) {
 }
 
 // ── Shared state (read by metrics.js) ─────────────────────────────────────────
+function createSessionId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 window.edgeStream = {
   videoId,
   hls: null,
-  sessionId: crypto.randomUUID(),
+  sessionId: createSessionId(),
   lastFragDuration: 0,
   lastFragSpeed: 0,
 };
 
-let activeBaseUrl = EDGE_URL;
+let activeBaseUrl = API_BASE_URL;
 let statsInterval = null;
 
 function getCandidateBases() {
-  const bases = [EDGE_URL, ORIGIN_URL];
-  if (window.location.protocol.startsWith("http") && !bases.includes(window.location.origin)) {
-    bases.push(window.location.origin);
-  }
-  return bases;
+  return [API_BASE_URL];
 }
 
 async function resolveStreamBase() {
@@ -75,14 +77,13 @@ async function resolveStreamBase() {
         signal: AbortSignal.timeout(2500),
       });
       if (res.ok) {
-        return { base, label: base === EDGE_URL ? "Edge" : "Origin" };
+        return { base, label: "Current server" };
       }
     } catch (_) {
       // Try next base
     }
   }
-  const fallback = window.location.protocol.startsWith("http") ? window.location.origin : ORIGIN_URL;
-  return { base: fallback, label: "Origin" };
+  return { base: API_BASE_URL, label: "Current server" };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

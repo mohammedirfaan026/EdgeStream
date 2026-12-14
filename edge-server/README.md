@@ -50,6 +50,58 @@ curl http://localhost/edge-health
 docker compose logs -f nginx-edge
 ```
 
+The Compose stack also starts MediaMTX and coturn. Before starting it, create
+`edge-server/.env` with `MEDIAMTX_API_BIND` set to this Edge laptop's Tailscale
+IPv4 address and `TURN_SHARED_SECRET` set to the same secret used by the Origin.
+The MediaMTX API and WebRTC ports and coturn listener/relay ports bind to that
+Tailscale address. Windows reserves/uses ports in its dynamic UDP range, so the
+coturn relay range is configured as 40000-40048, outside that range. The coturn
+TLS listener and Nginx HTTPS listener use the Tailscale certificate files in
+`edge-server/certs`. Renew the certificate before it expires, then recreate the
+TLS services:
+
+```powershell
+tailscale cert --cert-file .\certs\fullchain.pem --key-file .\certs\privkey.pem desktop-j1e0ufj.tail31b880.ts.net
+docker compose up -d --force-recreate nginx-edge coturn
+```
+
+---
+
+## Option C — Windows Native (Pre-configured & Ready)
+
+Nginx is already installed via winget (`nginxinc.nginx`), and PowerShell management scripts are provided:
+
+```powershell
+cd edge-server
+
+# 1. Start Edge Server (specify Origin server IP:port)
+.\start-edge.ps1 -OriginIp "10.1.5.XX:8000"
+
+# 2. Check health and status
+.\status-edge.ps1
+
+# 3. Test edge server connectivity and cache
+.\test-edge.ps1
+
+# 4. Clear cache if needed
+.\clear-cache.ps1
+
+# 5. Stop Edge Server
+.\stop-edge.ps1
+```
+
+Open `http://<edge-ip>/` to load the viewer hosted locally by Nginx. Video metadata
+and HLS requests (`/videos` and `/hls/`) continue to proxy to the configured origin.
+
+For a temporary public HTTPS link, run:
+
+```powershell
+& "${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe" tunnel --url http://127.0.0.1:8081
+```
+
+Share the `trycloudflare.com` URL it prints. Keep the tunnel process running; the
+URL changes when it stops. The public listener exposes viewer and video routes only.
+
 ---
 
 ## Verify Cache is Working

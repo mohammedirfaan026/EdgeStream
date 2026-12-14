@@ -26,5 +26,8 @@ origin-server/processed/
 Thumbs.db
 Desktop.ini
 
-# Nginx cache (Laptop B, runtime data)
+# Nginx cache and runtime logs (Laptop B)
 edge-server/cache/
+edge-server/logs/
+edge-server/temp/
+edge-server/certs/

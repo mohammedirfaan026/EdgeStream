@@ -1,13 +1,12 @@
 /**
  * catalogue.js — Fetches the video list and renders the catalogue grid on index.html.
  *
- * Requests go through the EDGE server (Laptop B) first so the response is cached.
- * If the edge server is unreachable, falls back to origin (Laptop A / current origin).
+ * Same-origin requests follow the server hosting the viewer. On Edge, Nginx
+ * proxies catalogue requests to Origin.
  */
 
 // ── Configuration ─────────────────────────────────────────────────────────────
-const EDGE_URL   = "http://10.1.3.101";       // Laptop B — edge server (Nginx)
-const ORIGIN_URL = "http://10.1.4.216:8000";  // Laptop A — origin server / direct fallback
+const API_BASE_URL = window.location.origin;
 
 const grid        = document.getElementById("video-grid");
 const errorMsg    = document.getElementById("error-msg");
@@ -17,11 +16,7 @@ const refreshBtn  = document.getElementById("refresh-btn");
 let allVideos = [];
 
 function getCandidateBases() {
-  const bases = [EDGE_URL, ORIGIN_URL];
-  if (window.location.protocol.startsWith("http") && !bases.includes(window.location.origin)) {
-    bases.push(window.location.origin);
-  }
-  return bases;
+  return [API_BASE_URL];
 }
 
 // ── Fetch and render video list ───────────────────────────────────────────────

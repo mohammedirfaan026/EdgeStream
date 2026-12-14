@@ -26,7 +26,7 @@ const riskIndic  = document.getElementById("risk-indicator");
 
 // ── Grab shared state from player.js ─────────────────────────────────────────
 // window.edgeStream is populated by player.js before this script runs.
-const { sessionId, videoId } = window.edgeStream;
+const { sessionId, videoId: streamVideoId } = window.edgeStream;
 
 /**
  * Compute how many seconds of video are buffered ahead of the current playhead.
@@ -54,7 +54,7 @@ function buildPayload(videoEl, hls) {
 
   return {
     session_id:       sessionId,
-    video_id:         videoId,
+    video_id:         streamVideoId,
     timestamp:        new Date().toISOString(),
     playback_time_s:  parseFloat(videoEl.currentTime.toFixed(2)),
     buffer_duration_s: parseFloat(bufferAhead.toFixed(3)),
