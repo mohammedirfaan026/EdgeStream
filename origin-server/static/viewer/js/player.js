@@ -77,6 +77,7 @@ const activeBaseUrl = getApiBase();
 let statsInterval = null;
 let livePollInterval = null;
 let trackedLiveSessionId = liveSessionQ || null;
+let connectedLiveSessionId = null;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function formatTime(sec) {
@@ -144,6 +145,7 @@ function configureLiveUi() {
 }
 
 function teardownWebRtc() {
+  connectedLiveSessionId = null;
   if (window.edgeStream.webrtc) {
     window.edgeStream.webrtc.stop(false);
     window.edgeStream.webrtc = null;
@@ -218,6 +220,7 @@ async function connectWebRtcViewer(liveData) {
   });
 
   window.edgeStream.webrtc = client;
+  connectedLiveSessionId = liveData.session?.session_id || null;
   try {
     await client.start();
   } catch (err) {
@@ -266,7 +269,7 @@ async function initLivePlayer() {
     titleEl.textContent = "No Live Broadcast";
     statBuffer.textContent = "State: Offline";
     showStateOverlay("No live broadcast is currently active.", false);
-    return;
+    if (liveSessionQ) return;
   }
 
   // Keep viewer synchronized with broadcaster start/end/disconnect states.
@@ -275,18 +278,28 @@ async function initLivePlayer() {
       const latest = await fetchLiveState();
       if (latest.active && latest.session) {
         applyLiveMetadata(latest.session);
-        if (latest.status === "live" && !window.edgeStream.webrtc) {
+        headerLivePill.style.display = "inline-flex";
+        if (
+          latest.status === "live" &&
+          (!window.edgeStream.webrtc || connectedLiveSessionId !== latest.session.session_id)
+        ) {
           await connectWebRtcViewer(latest);
+        } else if (latest.status === "starting" && !window.edgeStream.webrtc) {
+          errorOverlay.style.display = "none";
+          showSpinner("Broadcast is starting — waiting for broadcaster camera…");
+          statBuffer.textContent = "State: Starting";
         }
       } else {
-        clearInterval(livePollInterval);
-        livePollInterval = null;
         teardownWebRtc();
         headerLivePill.style.display = "none";
         if (latest.status === "failed") {
+          clearInterval(livePollInterval);
+          livePollInterval = null;
           statBuffer.textContent = "State: Failed";
           showStateOverlay(latest.session?.error_msg || "Live broadcast failed.", true);
-        } else {
+        } else if (latest.status === "ended") {
+          clearInterval(livePollInterval);
+          livePollInterval = null;
           statBuffer.textContent = "State: Ended";
           showStateOverlay("This live broadcast has ended.", false);
         }

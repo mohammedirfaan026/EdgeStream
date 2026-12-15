@@ -507,6 +507,11 @@ def get_public_current(
 
 
 def _extract_auth_token(req: MediaMtxAuthRequest) -> str:
+    if req.token:
+        tok = req.token.strip()
+        if tok.lower().startswith("bearer "):
+            return tok[7:].strip()
+        return tok
     if req.password:
         return req.password
     if req.query:

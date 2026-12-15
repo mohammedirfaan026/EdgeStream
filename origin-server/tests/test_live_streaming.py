@@ -121,13 +121,22 @@ class LiveServiceUnitTests(unittest.TestCase):
     def test_stream_path_and_auth_validation(self):
         started = live_service.start_session("Auth Check", client=self.fake_mtx)
 
-        # Valid publish token for active path succeeds
+        # Valid publish token (Basic password or Bearer token) succeeds
         self.assertTrue(
             live_service.authenticate_mediamtx(
                 MediaMtxAuthRequest(
                     path=started.stream_path,
                     action="publish",
                     password=started.publish_token,
+                )
+            )
+        )
+        self.assertTrue(
+            live_service.authenticate_mediamtx(
+                MediaMtxAuthRequest(
+                    path=started.stream_path,
+                    action="publish",
+                    token=started.publish_token,
                 )
             )
         )

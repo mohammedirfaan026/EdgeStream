@@ -77,6 +77,9 @@ Tailscale provides encrypted private networking between Origin, Edge, and AI Mon
 FETCH_CERT=true ./scripts/setup-tailscale.sh
 ```
 
+The Edge serves viewer assets from the repository's `viewer-frontend/` directory.
+The catalogue, VOD, and live signaling requests continue through Nginx to Origin.
+
 The Compose stack also starts MediaMTX and coturn. Before starting it, create
 `edge-server/.env` with `MEDIAMTX_API_BIND` set to this Edge laptop's Tailscale
 IPv4 address and `TURN_SHARED_SECRET` set to the same secret used by the Origin.
@@ -114,6 +117,12 @@ cd edge-server
 # 5. Stop Edge Server
 .\stop-edge.ps1
 ```
+
+Open `https://<edge-hostname>/` to load the viewer hosted locally by Nginx. Video metadata
+and HLS requests (`/videos` and `/hls/`) continue to proxy to the configured origin,
+while live WebRTC WHIP/WHEP signaling (`/webrtc/`) proxies uncached to MediaMTX.
+The viewer's **Watch Live** banner polls `/live/current` and connects to the returned
+same-origin WHEP URL under `/webrtc/`.
 
 For multi-machine deployments (for example, Origin on Laptop A behind home Wi-Fi and Edge on a VPS/Laptop B):
 1. Install and sign into Tailscale on Origin, Edge, and (optionally) AI Monitoring.

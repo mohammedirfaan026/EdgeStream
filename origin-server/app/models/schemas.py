@@ -112,6 +112,7 @@ class MediaMtxAuthRequest(BaseModel):
     ip: str = ""
     user: str = ""
     password: str = ""
+    token: str = ""
     path: str = ""
     protocol: str = ""
     id: str = ""
