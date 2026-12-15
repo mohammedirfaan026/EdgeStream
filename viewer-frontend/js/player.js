@@ -79,6 +79,7 @@ let livePollInterval = null;
 let trackedLiveSessionId = liveSessionQ || null;
 let connectedLiveSessionId = null;
 let liveHlsActive = false;
+let webrtcFallbackTimer = null;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function formatTime(sec) {
@@ -148,6 +149,10 @@ function configureLiveUi() {
 function teardownWebRtc() {
   connectedLiveSessionId = null;
   liveHlsActive = false;
+  if (webrtcFallbackTimer) {
+    clearTimeout(webrtcFallbackTimer);
+    webrtcFallbackTimer = null;
+  }
   if (window.edgeStream.webrtc) {
     window.edgeStream.webrtc.stop(false);
     window.edgeStream.webrtc = null;
@@ -257,6 +262,10 @@ async function connectWebRtcViewer(liveData) {
     videoEl,
     onStateChange: async (state) => {
       if (state === "connected") {
+        if (webrtcFallbackTimer) {
+          clearTimeout(webrtcFallbackTimer);
+          webrtcFallbackTimer = null;
+        }
         hideSpinner();
         errorOverlay.style.display = "none";
         statBuffer.textContent = "State: Connected";
@@ -290,6 +299,11 @@ async function connectWebRtcViewer(liveData) {
 
   window.edgeStream.webrtc = client;
   connectedLiveSessionId = liveData.session?.session_id || null;
+  webrtcFallbackTimer = setTimeout(() => {
+    if (!liveHlsActive && window.edgeStream.webrtc === client && client.pc?.connectionState !== "connected") {
+      connectLiveHlsFallback(liveData);
+    }
+  }, 8000);
   try {
     await client.start();
   } catch (_) {
