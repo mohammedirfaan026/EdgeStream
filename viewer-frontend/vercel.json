@@ -22,6 +22,10 @@
       "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/webrtc/:path*"
     },
     {
+      "source": "/live-hls/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/live-hls/:path*"
+    },
+    {
       "source": "/config/client",
       "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/config/client"
     },

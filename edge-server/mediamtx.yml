@@ -8,10 +8,16 @@ logDestinations: [stdout]
 api: yes
 apiAddress: :9997
 
-# Disable unused protocols; WebRTC WHIP/WHEP only
+# Disable unused protocols; WebRTC WHIP/WHEP + live HLS fallback over HTTPS
 rtsp: no
 rtmp: no
-hls: no
+hls: yes
+hlsAddress: :8888
+hlsAlwaysRemux: no
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
 srt: no
 
 # ── External HTTP Authentication (enforces session token & path validation) ───

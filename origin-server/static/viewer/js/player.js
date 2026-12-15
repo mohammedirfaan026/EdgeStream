@@ -78,6 +78,7 @@ let statsInterval = null;
 let livePollInterval = null;
 let trackedLiveSessionId = liveSessionQ || null;
 let connectedLiveSessionId = null;
+let liveHlsActive = false;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function formatTime(sec) {
@@ -146,12 +147,77 @@ function configureLiveUi() {
 
 function teardownWebRtc() {
   connectedLiveSessionId = null;
+  liveHlsActive = false;
   if (window.edgeStream.webrtc) {
     window.edgeStream.webrtc.stop(false);
     window.edgeStream.webrtc = null;
   }
+  if (window.edgeStream.hls) {
+    window.edgeStream.hls.destroy();
+    window.edgeStream.hls = null;
+  }
   if (videoEl.srcObject) {
     videoEl.srcObject = null;
+  }
+}
+
+function connectLiveHlsFallback(liveData) {
+  const streamPath = liveData?.session?.stream_path;
+  if (!streamPath) {
+    showStateOverlay("WebRTC playback failed and no live HLS stream path is available.", true);
+    return;
+  }
+
+  teardownWebRtc();
+  connectedLiveSessionId = liveData.session?.session_id || null;
+  liveHlsActive = true;
+
+  const hlsUrl = `${activeBaseUrl}/live-hls/${encodeURIComponent(streamPath)}/index.m3u8`;
+  errorOverlay.style.display = "none";
+  showSpinner("Switching to HTTPS live stream…");
+  statBuffer.textContent = "Mode: HLS (Live)";
+  statBitrate.textContent = "Latency: ~3–6s";
+  statCache.textContent = "Source: Live HTTPS";
+
+  const tryPlay = async () => {
+    hideSpinner();
+    errorOverlay.style.display = "none";
+    try {
+      await videoEl.play();
+    } catch (_) {
+      videoEl.muted = true;
+      updateMuteButton();
+      videoEl.play().catch(() => {});
+    }
+  };
+
+  if (typeof Hls !== "undefined" && Hls.isSupported()) {
+    const hls = new Hls({
+      lowLatencyMode: true,
+      liveSyncDurationCount: 3,
+      enableWorker: true,
+    });
+    window.edgeStream.hls = hls;
+    hls.loadSource(hlsUrl);
+    hls.attachMedia(videoEl);
+    hls.on(Hls.Events.MANIFEST_PARSED, tryPlay);
+    hls.on(Hls.Events.ERROR, (_ev, data) => {
+      if (data.fatal) {
+        liveHlsActive = false;
+        statBuffer.textContent = "State: Failed";
+        showStateOverlay("Live stream playback failed over both WebRTC and HTTPS HLS.", true);
+      }
+    });
+  } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+    videoEl.src = hlsUrl;
+    videoEl.addEventListener("loadedmetadata", tryPlay, { once: true });
+    videoEl.addEventListener("error", () => {
+      liveHlsActive = false;
+      showStateOverlay("Live stream playback failed over both WebRTC and HTTPS HLS.", true);
+    }, { once: true });
+  } else {
+    liveHlsActive = false;
+    showStateOverlay("WebRTC failed and HLS is not supported in this browser.", true);
   }
 }
 
@@ -203,8 +269,9 @@ async function connectWebRtcViewer(liveData) {
           videoEl.play().catch(() => {});
         }
       } else if (state === "failed") {
-        statBuffer.textContent = "State: Failed";
-        showStateOverlay("WebRTC playback connection failed. Try again or check network/TURN connectivity.", true);
+        if (!liveHlsActive) {
+          connectLiveHlsFallback(liveData);
+        }
       } else if (state === "disconnected") {
         statBuffer.textContent = "State: Reconnecting…";
         showSpinner("Live connection interrupted…");
@@ -214,8 +281,10 @@ async function connectWebRtcViewer(liveData) {
       const label = kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct");
       statCache.textContent = `Source: WebRTC (${label})`;
     },
-    onError: (err) => {
-      showStateOverlay(err.message || "Failed to connect to live broadcast.", true);
+    onError: () => {
+      if (!liveHlsActive && (!window.edgeStream.webrtc || window.edgeStream.webrtc.pc?.connectionState === "failed")) {
+        connectLiveHlsFallback(liveData);
+      }
     },
   });
 
@@ -223,9 +292,8 @@ async function connectWebRtcViewer(liveData) {
   connectedLiveSessionId = liveData.session?.session_id || null;
   try {
     await client.start();
-  } catch (err) {
-    teardownWebRtc();
-    showStateOverlay(err.message || "Could not start live WebRTC playback.", true);
+  } catch (_) {
+    connectLiveHlsFallback(liveData);
   }
 }
 
@@ -281,7 +349,7 @@ async function initLivePlayer() {
         headerLivePill.style.display = "inline-flex";
         if (
           latest.status === "live" &&
-          (!window.edgeStream.webrtc || connectedLiveSessionId !== latest.session.session_id)
+          ((!window.edgeStream.webrtc && !liveHlsActive) || connectedLiveSessionId !== latest.session.session_id)
         ) {
           await connectWebRtcViewer(latest);
         } else if (latest.status === "starting" && !window.edgeStream.webrtc) {
