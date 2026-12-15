@@ -1,4 +1,4 @@
-# EdgeStream AI — Cache Experiment Script (Windows PowerShell)
+﻿# EdgeStream AI — Cache Experiment Script (Windows PowerShell)
 # Experiment 1: Edge Cache vs Direct Origin latency comparison
 #
 # Usage:
@@ -11,13 +11,13 @@
 #   - At least one video processed and in "ready" state
 #   - curl installed (built into Windows 10/11)
 
-# ── Configuration — UPDATE THESE ─────────────────────────────────────────────
-$ORIGIN_URL  = "http://192.168.1.10:8000"
-$EDGE_URL    = "http://192.168.1.20"
-$VIDEO_ID    = "REPLACE_WITH_YOUR_VIDEO_ID"      # copy from admin UI
-$SEGMENT     = "seg_00001_360p.ts"               # first segment, lowest quality
+# ── Configuration — Configured for Live Demo ─────────────────────────────────
+$ORIGIN_URL  = "http://10.1.4.157:8000"
+$EDGE_URL    = "http://10.1.5.78"
+$VIDEO_ID    = "3a139972-047d-498a-bc06-659c5c88214e"      # Active video ID
+$SEGMENT     = "seg_00000_360p.ts"                        # first segment
 $TRIALS      = 20
-$AI_URL      = "http://192.168.1.30:8001"        # Laptop C
+$AI_URL      = "http://10.1.4.76:8001"                    # Laptop C
 
 $ResultFile  = ".\results_raw.csv"
 

@@ -1,11 +1,10 @@
 # EdgeStream AI — MediaMTX Configuration
-# Pinned Docker image: bluenviron/mediamtx:1.12.0 (MIT License, https://github.com/bluenviron/mediamtx)
 # Live streams are ephemeral: recording and VOD archiving are explicitly disabled.
 
 logLevel: info
 logDestinations: [stdout]
 
-# ── Private Control API (never exposed through Nginx) ─────────────────────────
+# ── Private Control API (bound to Tailscale IP via Docker Compose) ────────────
 api: yes
 apiAddress: :9997
 
@@ -17,7 +16,7 @@ srt: no
 
 # ── External HTTP Authentication (enforces session token & path validation) ───
 authMethod: http
-authHTTPAddress: http://host.docker.internal:8000/internal/mediamtx/auth
+authHTTPAddress: http://100.123.227.15:8000/internal/mediamtx/auth
 authHTTPExclude:
   - action: api
   - action: metrics
@@ -30,6 +29,7 @@ webrtcAllowOrigin: '*'
 webrtcLocalUDPAddress: :8189
 webrtcLocalTCPAddress: :8189
 webrtcIPsFromInterfaces: yes
+webrtcAdditionalHosts: ["desktop-j1e0ufj.tail31b880.ts.net", "100.122.251.117"]
 
 # Overridden via MTX_WEBRTCADDITIONALHOSTS and MTX_WEBRTCICESERVERS2_0_URL in compose
 webrtcICEServers2:

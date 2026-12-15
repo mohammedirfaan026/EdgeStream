@@ -1,97 +1,78 @@
-# EdgeStream AI — Edge Server Stack (Nginx + MediaMTX + Coturn)
-#
-# Prerequisites:
-#   1. Copy .env.example to .env and configure PUBLIC_HOSTNAME, TLS_CERT_DIR,
-#      ORIGIN_UPSTREAM, WEBRTC_ADDITIONAL_HOSTS, TURN_REALM, TURN_SHARED_SECRET.
-#   2. Ensure TLS certs exist at ${TLS_CERT_DIR}/fullchain.pem and privkey.pem.
-#      (For Tailscale tailnet testing, run `../scripts/setup-tailscale.ps1`.)
-#
-# Usage:
-#   cd edge-server
-#   docker compose up -d
-
 services:
   nginx-edge:
     image: nginx:1.27-alpine
     container_name: edgestream-edge
     depends_on:
       - mediamtx
-    environment:
-      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
-      ORIGIN_UPSTREAM: ${ORIGIN_UPSTREAM:-host.docker.internal:8000}
-      AI_UPSTREAM: ${AI_UPSTREAM:-host.docker.internal:8001}
     ports:
       - "80:80"
       - "443:443"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./templates:/etc/nginx/templates:ro
       - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro
       - nginx_cache:/var/cache/nginx/edgestream
       - ./logs:/var/log/nginx
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost/edge-health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/edge-health"]
       interval: 30s
       timeout: 5s
       retries: 3
 
   mediamtx:
-    # Pinned MediaMTX release (MIT License, https://github.com/bluenviron/mediamtx)
-    image: bluenviron/mediamtx:1.12.0
+    image: bluenviron/mediamtx:1
     container_name: edgestream-mediamtx
     environment:
-      MTX_AUTHHTTPADDRESS: ${MEDIAMTX_AUTH_HTTP_URL:-http://host.docker.internal:8000/internal/mediamtx/auth}
-      MTX_WEBRTCADDITIONALHOSTS: ${WEBRTC_ADDITIONAL_HOSTS:-}
+      MTX_AUTHHTTPADDRESS: ${MEDIAMTX_AUTH_HTTP_URL:-http://100.123.227.15:8000/internal/mediamtx/auth}
+      MTX_WEBRTCADDITIONALHOSTS: ${WEBRTC_ADDITIONAL_HOSTS:-desktop-j1e0ufj.tail31b880.ts.net,100.122.251.117}
       MTX_WEBRTCICESERVERS2_0_URL: ${STUN_URL:-stun:stun.l.google.com:19302}
-    ports:
-      # MediaMTX v3 control API is bound privately to loopback or Tailscale IP only;
-      # it is NEVER exposed through Nginx.
-      - "${MEDIAMTX_API_BIND:-127.0.0.1}:${MEDIAMTX_API_PORT:-9997}:9997"
-      - "${WEBRTC_UDP_PORT:-8189}:8189/udp"
-      - "${WEBRTC_UDP_PORT:-8189}:8189/tcp"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "${MEDIAMTX_API_BIND}:9997:9997/tcp"
+      - "${MEDIAMTX_API_BIND}:8189:8189/tcp"
+      - "${MEDIAMTX_API_BIND}:8189:8189/udp"
     restart: unless-stopped
 
   coturn:
-    image: coturn/coturn:4.6.2-r13-alpine
+    image: coturn/coturn:4
     container_name: edgestream-coturn
-    environment:
-      TURN_REALM: ${TURN_REALM:-localhost}
-      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-change-me-generate-random-hex-secret}
-      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
-      TURN_MIN_PORT: ${TURN_MIN_PORT:-49152}
-      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
-    ports:
-      - "${TURN_PORT:-3478}:3478/udp"
-      - "${TURN_PORT:-3478}:3478/tcp"
-      - "${TURN_TLS_PORT:-5349}:5349/tcp"
-      - "${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49200}/udp"
-    volumes:
-      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
-      - ${TLS_CERT_DIR:-./certs}:/etc/coturn/certs:ro
-    entrypoint: ["/bin/sh", "-c"]
     command:
-      - |
-        set -- turnserver -c /etc/coturn/turnserver.conf \
-          --realm="$$TURN_REALM" \
-          --static-auth-secret="$$TURN_SHARED_SECRET" \
-          --min-port="$$TURN_MIN_PORT" \
-          --max-port="$$TURN_MAX_PORT"
-        if [ -n "$$TURN_EXTERNAL_IP" ]; then
-          set -- "$$@" --external-ip="$$TURN_EXTERNAL_IP"
-        fi
-        if [ -f /etc/coturn/certs/fullchain.pem ] && [ -f /etc/coturn/certs/privkey.pem ]; then
-          set -- "$$@" --cert=/etc/coturn/certs/fullchain.pem --pkey=/etc/coturn/certs/privkey.pem
-        fi
-        exec "$$@"
+      - "-n"
+      - "--log-file=stdout"
+      - "--listening-ip=0.0.0.0"
+      - "--relay-ip=172.30.240.2"
+      - "--external-ip=${MEDIAMTX_API_BIND}/172.30.240.2"
+      - "--listening-port=3478"
+      - "--tls-listening-port=5349"
+      - "--min-port=40000"
+      - "--max-port=40048"
+      - "--realm=desktop-j1e0ufj.tail31b880.ts.net"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SHARED_SECRET:?set TURN_SHARED_SECRET in edge-server/.env}"
+      - "--cert=/etc/coturn/certs/fullchain.pem"
+      - "--pkey=/etc/coturn/certs/privkey.pem"
+      - "--fingerprint"
+      - "--no-multicast-peers"
+    ports:
+      - "${MEDIAMTX_API_BIND}:3478:3478/tcp"
+      - "${MEDIAMTX_API_BIND}:3478:3478/udp"
+      - "${MEDIAMTX_API_BIND}:5349:5349/tcp"
+      - "${MEDIAMTX_API_BIND}:40000-40048:40000-40048/udp"
+    volumes:
+      - ${TLS_CERT_DIR:-./certs}:/etc/coturn/certs:ro
+    networks:
+      edge-relay:
+        ipv4_address: 172.30.240.2
     restart: unless-stopped
 
 volumes:
   nginx_cache:
     driver: local
+
+networks:
+  edge-relay:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24

@@ -4,7 +4,6 @@
  * Uses same-origin HTTPS/HTTP endpoints so public HTTPS deployments never fail
  * due to mixed content. VOD playback continues to use hls.js through Nginx cache.
  */
-
 // ── DOM references ────────────────────────────────────────────────────────────
 const playerContainer  = document.getElementById("player-container");
 const videoEl          = document.getElementById("videoEl");
@@ -57,12 +56,19 @@ function getApiBase() {
 }
 
 // ── Shared state (read by metrics.js) ─────────────────────────────────────────
+function createSessionId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 window.edgeStream = {
   mode,
   videoId,
   hls: null,
   webrtc: null,
-  sessionId: crypto.randomUUID(),
+  sessionId: createSessionId(),
   lastFragDuration: 0,
   lastFragSpeed: 0,
 };
