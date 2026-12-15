@@ -19,7 +19,7 @@ const riskBar   = document.getElementById("risk-bar");
 const riskScore = document.getElementById("risk-score");
 const riskIndic = document.getElementById("risk-indicator");
 
-const { sessionId, videoId, mode } = window.edgeStream;
+const { sessionId, videoId: streamVideoId, mode: streamMode } = window.edgeStream;
 let resolvedAiServer = null;
 let configLoaded = false;
 
@@ -67,7 +67,7 @@ function buildPayload(videoEl, hls) {
 
   return {
     session_id:        sessionId,
-    video_id:          videoId,
+    video_id:          streamVideoId,
     timestamp:         new Date().toISOString(),
     playback_time_s:   parseFloat(videoEl.currentTime.toFixed(2)),
     buffer_duration_s: parseFloat(bufferAhead.toFixed(3)),
@@ -96,7 +96,7 @@ function updateRiskUI(riskScoreVal, warning) {
 }
 
 async function sendMetrics() {
-  if (mode === "live") return;
+  if (streamMode === "live") return;
 
   const aiServer = await resolveAiServerUrl();
   if (!aiServer) return;
@@ -130,7 +130,7 @@ async function sendMetrics() {
   }
 }
 
-if (mode !== "live") {
+if (streamMode !== "live") {
   setTimeout(() => {
     sendMetrics();
     setInterval(sendMetrics, REPORT_INTERVAL_MS);

@@ -121,8 +121,11 @@
         const res = await fetch(this.url, {
           method: "OPTIONS",
           headers: this._authHeaders(),
+          credentials: "omit",
           cache: "no-store",
+          signal: AbortSignal.timeout(1500),
         });
+        if (!res.ok) return [];
         const link = res.headers.get("Link");
         return parseLinkIceServers(link);
       } catch (_) {

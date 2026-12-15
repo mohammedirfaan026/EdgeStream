@@ -1,0 +1,57 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/videos",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/videos"
+    },
+    {
+      "source": "/videos/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/videos/:path*"
+    },
+    {
+      "source": "/hls/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/hls/:path*"
+    },
+    {
+      "source": "/live/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/live/:path*"
+    },
+    {
+      "source": "/webrtc/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/webrtc/:path*"
+    },
+    {
+      "source": "/config/client",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/config/client"
+    },
+    {
+      "source": "/ai/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/ai/:path*"
+    },
+    {
+      "source": "/metrics/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/metrics/:path*"
+    },
+    {
+      "source": "/predict/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/predict/:path*"
+    },
+    {
+      "source": "/dashboard",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/dashboard"
+    },
+    {
+      "source": "/dashboard/:path*",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/dashboard/:path*"
+    },
+    {
+      "source": "/edge-health",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/edge-health"
+    },
+    {
+      "source": "/ai-health",
+      "destination": "https://desktop-j1e0ufj.tail31b880.ts.net/ai-health"
+    }
+  ]
+}
