@@ -19,7 +19,7 @@ Endpoints:
 from typing import Optional
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app import config
 from app.models.schemas import (
@@ -125,6 +125,16 @@ def get_client_config():
             "ai_server_url": config.AI_SERVER_URL,
             "stun_urls": config.STUN_URLS,
         },
+        headers=NO_CACHE_HEADERS,
+    )
+
+
+@router.get("/live/webrtc-client.js", include_in_schema=False)
+def get_live_webrtc_client():
+    """Serve the publisher client through the uncached live route on Edge."""
+    return FileResponse(
+        config.STATIC_DIR / "viewer" / "js" / "webrtc_client.js",
+        media_type="application/javascript",
         headers=NO_CACHE_HEADERS,
     )
 
