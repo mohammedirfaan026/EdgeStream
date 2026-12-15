@@ -1101,35 +1101,39 @@
       endLiveBtn.disabled = false;
       liveSessionInfo.textContent = `Session ${startData.session_id.slice(0, 8)}… · Connecting WebRTC publisher…`;
 
-      const client = new window.EdgeStreamWebRtcClient({
-        url: startData.whip_url,
-        direction: "publish",
-        token: startData.publish_token,
-        iceServers: startData.ice_servers || [],
-        stream,
-        onStateChange: async (state) => {
-          if (state === "connected") {
-            showBox(liveMsgBox, "Live broadcast connected and streaming!", "success");
-            await refreshAdminLiveStatus();
-          } else if (state === "failed") {
-            showBox(liveMsgBox, "WebRTC publish connection failed. Check HTTPS/UDP/TURN configuration.", "error");
-            await reportSessionFailure(activeLiveSessionId, "WebRTC ICE connection failed.");
-            stopWhipPublisher(false);
-            stopLocalMediaTracks();
-            await refreshAdminLiveStatus();
-          }
-        },
-        onIcePath: (kind) => {
-          liveIceBadge.textContent = `ICE: ${kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct")}`;
-          liveIceBadge.style.display = "inline-block";
-        },
-        onError: async (err) => {
-          showBox(liveMsgBox, err.message || "WebRTC broadcast error.", "error");
-        },
-      });
-
-      whipClient = client;
       try {
+        if (typeof window.EdgeStreamWebRtcClient !== "function") {
+          throw new Error("WebRTC client script failed to load. Hard-refresh or check Edge static files.");
+        }
+
+        const client = new window.EdgeStreamWebRtcClient({
+          url: startData.whip_url,
+          direction: "publish",
+          token: startData.publish_token,
+          iceServers: startData.ice_servers || [],
+          stream,
+          onStateChange: async (state) => {
+            if (state === "connected") {
+              showBox(liveMsgBox, "Live broadcast connected and streaming!", "success");
+              await refreshAdminLiveStatus();
+            } else if (state === "failed") {
+              showBox(liveMsgBox, "WebRTC publish connection failed. Check HTTPS/UDP/TURN configuration.", "error");
+              await reportSessionFailure(activeLiveSessionId, "WebRTC ICE connection failed.");
+              stopWhipPublisher(false);
+              stopLocalMediaTracks();
+              await refreshAdminLiveStatus();
+            }
+          },
+          onIcePath: (kind) => {
+            liveIceBadge.textContent = `ICE: ${kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct")}`;
+            liveIceBadge.style.display = "inline-block";
+          },
+          onError: async (err) => {
+            showBox(liveMsgBox, err.message || "WebRTC broadcast error.", "error");
+          },
+        });
+
+        whipClient = client;
         await client.start();
         startLiveBtn.textContent = "Start Broadcast";
         await refreshAdminLiveStatus();
