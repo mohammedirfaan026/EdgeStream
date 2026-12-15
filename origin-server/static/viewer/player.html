@@ -1,121 +1,199 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EdgeStream AI — Player</title>
+  <title>EdgeStream - Player</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%232563EB'/%3E%3Cpolygon points='8,6 19,12 8,18' fill='%23fff'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("edgestream_viewer_theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
+  <a class="skip-link" href="#player-container">Skip to video player</a>
+
   <header class="site-header">
     <div class="header-inner">
-      <a href="index.html" class="back-link">← Back</a>
-      <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
-      <span id="header-live-pill" class="live-pill live-pill-on" style="display:none">● LIVE</span>
+      <div class="header-left">
+        <a href="index.html" class="back-link">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          <span>Library</span>
+        </a>
+        <a href="index.html" class="brand">
+          <span class="brand-name">EdgeStream</span>
+        </a>
+      </div>
+
+      <div class="header-actions">
+        <span id="header-live-pill" class="live-badge" hidden>LIVE</span>
+        <button type="button" id="btn-theme" class="ctrl-btn" aria-label="Switch color theme">
+          Light mode
+        </button>
+      </div>
     </div>
   </header>
 
   <main class="player-page">
-    <!-- ── Video player ──────────────────────────────────────────────── -->
+    <!-- Video Theater Frame -->
     <div class="player-wrap">
       <div class="player-container" id="player-container">
         <video id="videoEl" class="video-el" controls playsinline></video>
 
-        <!-- Buffering warning overlay (shown when AI predicts high risk on VOD) -->
-        <div id="buffering-warning" class="buffering-warning" style="display:none">
-          ⚠ AI: Buffering risk detected
+        <!-- Plain-English connection warning (shown when AI detects risk of pausing) -->
+        <div id="buffering-warning" class="buffering-warning" role="status" hidden>
+          <span>Connection slowed down. Video may pause soon.</span>
+          <button type="button" id="btn-step-down" class="warn-action-btn" hidden>Lower quality</button>
+          <button type="button" id="btn-dismiss-warn" class="warn-close-btn" aria-label="Dismiss notice">Dismiss</button>
         </div>
 
-        <!-- Buffering / connecting spinner overlay -->
-        <div id="buffering-spinner" class="buffering-spinner" style="display:none">
-          <div class="spinner"></div>
-          <div id="spinner-label" class="spinner-label"></div>
+        <!-- Buffering / Connecting Spinner -->
+        <div id="buffering-spinner" class="buffering-spinner" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <div id="spinner-label" class="spinner-label">Loading video...</div>
         </div>
 
-        <!-- Replay overlay (shown when VOD video finishes) -->
-        <div id="replay-overlay" class="player-overlay" style="display:none">
-          <button type="button" id="overlay-replay-btn" class="replay-overlay-btn">↻ Replay Video</button>
+        <!-- Replay Overlay -->
+        <div id="replay-overlay" class="player-overlay" hidden>
+          <button type="button" id="overlay-replay-btn" class="replay-overlay-btn">Watch again</button>
         </div>
 
-        <!-- Stream status / error overlay -->
-        <div id="error-overlay" class="player-overlay" style="display:none">
-          <div id="error-overlay-msg" class="overlay-msg">Failed to load video stream.</div>
+        <!-- Autoplay-Blocked Live Start Overlay -->
+        <div id="autoplay-overlay" class="player-overlay" hidden>
+          <button type="button" id="overlay-play-btn" class="replay-overlay-btn">Watch live stream</button>
+        </div>
+
+        <!-- Unmute Banner when live autoplay started muted -->
+        <button type="button" id="unmute-banner" class="unmute-banner" hidden>
+          Live sound muted. Tap to unmute
+        </button>
+
+        <!-- Stream Status / Error Overlay -->
+        <div id="error-overlay" class="player-overlay" hidden>
+          <div id="error-overlay-msg" class="overlay-msg">Could not load this stream.</div>
           <div class="overlay-actions">
-            <button type="button" id="retry-btn" class="ctrl-btn primary">Retry Stream</button>
-            <a href="index.html" class="ctrl-btn">Back to Catalogue</a>
+            <button type="button" id="retry-btn" class="ctrl-btn primary">Try again</button>
+            <a href="index.html" class="ctrl-btn">Back to library</a>
           </div>
         </div>
       </div>
 
-      <!-- ── Player info bar ──────────────────────────────────────────── -->
-      <div class="player-info-bar">
-        <span id="video-title" class="player-title">Loading…</span>
-        <div class="player-stats">
-          <span class="stat-badge" id="stat-quality">Quality: —</span>
-          <span class="stat-badge" id="stat-buffer">Buffer: —</span>
-          <span class="stat-badge" id="stat-bitrate">Bitrate: —</span>
-          <span class="stat-badge" id="stat-cache">Source: —</span>
+      <!-- Unified Player Controls -->
+      <div class="player-controls-bar">
+        <div class="seek-row" id="seek-row">
+          <div class="seek-track-wrap">
+            <div class="seek-buffered" id="seek-buffered"></div>
+            <input
+              type="range"
+              id="seek-slider"
+              class="seek-slider"
+              min="0"
+              max="100"
+              step="0.1"
+              value="0"
+              aria-label="Video progress"
+            />
+          </div>
+        </div>
+
+        <div class="controls-toolbar">
+          <div class="controls-group">
+            <button type="button" id="btn-play" class="ctrl-btn primary" title="Play or pause (Space)">Play</button>
+            <button type="button" id="btn-rew" class="ctrl-btn" title="Back 10 seconds (Left arrow)">-10s</button>
+            <button type="button" id="btn-fwd" class="ctrl-btn" title="Forward 10 seconds (Right arrow)">+10s</button>
+            <button type="button" id="btn-replay" class="ctrl-btn" title="Restart video (R)">Restart</button>
+            <span id="time-display" class="time-display">0:00 / 0:00</span>
+          </div>
+
+          <div class="controls-group">
+            <button type="button" id="btn-mute" class="ctrl-btn" title="Mute or unmute (M)">Mute</button>
+            <input type="range" id="volume-slider" class="volume-slider" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
+
+            <div class="inline-selects" id="vod-selectors">
+              <label for="quality-select" class="sr-only">Video quality</label>
+              <select id="quality-select" class="select-input select-compact" aria-label="Video quality">
+                <option value="-1">Auto quality</option>
+              </select>
+
+              <label for="speed-select" class="sr-only">Playback speed</label>
+              <select id="speed-select" class="select-input select-compact" aria-label="Playback speed">
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+              </select>
+            </div>
+
+            <button type="button" id="btn-loop" class="ctrl-btn" title="Repeat video">Loop</button>
+            <button type="button" id="btn-pip" class="ctrl-btn" title="Picture-in-Picture">PiP</button>
+            <button type="button" id="btn-fullscreen" class="ctrl-btn" title="Fullscreen (F)">Fullscreen</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- ── Player controls & Quality selector ────────────────────────── -->
-    <div class="controls-card">
-      <div class="controls-toolbar">
-        <div class="controls-group">
-          <button type="button" id="btn-play" class="ctrl-btn primary" title="Play / Pause (Space)">▶ Play</button>
-          <button type="button" id="btn-replay" class="ctrl-btn" title="Replay from start (R)">↻ Replay</button>
-          <button type="button" id="btn-rew" class="ctrl-btn" title="Rewind 10s (←)">-10s</button>
-          <button type="button" id="btn-fwd" class="ctrl-btn" title="Forward 10s (→)">+10s</button>
-          <span id="time-display" class="time-display">0:00 / 0:00</span>
+    <!-- Clean Video Info & Simple Health Bar -->
+    <section class="video-info-card" aria-label="Stream information">
+      <div class="info-top">
+        <div class="info-title-block">
+          <h1 id="video-title" class="player-title">Loading video...</h1>
+          <p id="video-description" class="video-description" hidden></p>
         </div>
 
-        <div class="controls-group">
-          <button type="button" id="btn-mute" class="ctrl-btn" title="Mute / Unmute (M)">🔊</button>
-          <input type="range" id="volume-slider" class="volume-slider" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
-          <button type="button" id="btn-loop" class="ctrl-btn" title="Toggle Loop">Loop</button>
-          <button type="button" id="btn-pip" class="ctrl-btn" title="Picture-in-Picture">PiP</button>
-          <button type="button" id="btn-fullscreen" class="ctrl-btn" title="Fullscreen (F)">Fullscreen</button>
-        </div>
-      </div>
-
-      <div class="controls-selectors" id="vod-selectors">
-        <div class="selector-group">
-          <label for="quality-select" class="control-label">Quality</label>
-          <select id="quality-select" class="quality-select">
-            <option value="-1">Auto (ABR)</option>
-          </select>
-        </div>
-
-        <div class="selector-group">
-          <label for="speed-select" class="control-label">Speed</label>
-          <select id="speed-select" class="quality-select">
-            <option value="0.5">0.5x</option>
-            <option value="0.75">0.75x</option>
-            <option value="1" selected>1x</option>
-            <option value="1.25">1.25x</option>
-            <option value="1.5">1.5x</option>
-            <option value="2">2x</option>
-          </select>
+        <div class="info-summary-pills">
+          <span class="status-chip chip-idle" id="stat-quality">Auto quality</span>
+          <span class="status-chip chip-good" id="stat-health">Checking health</span>
+          <button
+            type="button"
+            id="btn-toggle-details"
+            class="ctrl-btn"
+            aria-expanded="false"
+            aria-controls="tech-details"
+          >
+            Stream details
+          </button>
         </div>
       </div>
 
-      <div class="risk-indicator" id="risk-indicator" style="display:none">
-        <span class="risk-label">AI Risk:</span>
-        <div class="risk-bar-wrap">
-          <div class="risk-bar" id="risk-bar"></div>
+      <!-- Hidden by default to keep viewer clean and jargon-free -->
+      <div id="tech-details" class="tech-details" hidden>
+        <div class="detail-grid">
+          <div class="detail-item">
+            <span class="detail-label" id="stat-buffer-label">Saved ahead</span>
+            <span class="detail-value" id="stat-buffer">Checking...</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label" id="stat-bitrate-label">Connection speed</span>
+            <span class="detail-value" id="stat-bitrate">Measuring...</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">Delivery source</span>
+            <span class="detail-value" id="stat-cache">Checking...</span>
+          </div>
+          <div class="detail-item" id="risk-indicator">
+            <span class="detail-label">Pause risk</span>
+            <div class="risk-inline">
+              <div class="risk-bar-wrap"><div class="risk-bar" id="risk-bar"></div></div>
+              <span class="detail-value" id="risk-score">0%</span>
+            </div>
+          </div>
         </div>
-        <span class="risk-score" id="risk-score">0%</span>
       </div>
-    </div>
-
-    <!-- ── Video description ─────────────────────────────────────────── -->
-    <div class="desc-card" id="desc-card" style="display:none">
-      <p id="video-description"></p>
-    </div>
+    </section>
   </main>
 
-  <!-- hls.js — served locally to work seamlessly offline and on LAN -->
+  <!-- hls.js served locally for offline and LAN use -->
   <script src="js/hls.min.js"></script>
   <script src="js/webrtc_client.js"></script>
   <script src="js/player.js"></script>

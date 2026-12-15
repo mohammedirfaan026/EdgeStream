@@ -1,45 +1,93 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EdgeStream AI — Videos</title>
+  <title>EdgeStream - Watch Live &amp; On-Demand Video</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%232563EB'/%3E%3Cpolygon points='8,6 19,12 8,18' fill='%23fff'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("edgestream_viewer_theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
+  <a class="skip-link" href="#library-section">Skip to videos</a>
+
   <header class="site-header">
     <div class="header-inner">
-      <a href="index.html" class="logo">EdgeStream <span>AI</span></a>
-      <p class="tagline">Live WebRTC Broadcasts · Distributed HLS VOD · AI Prediction</p>
+      <a href="index.html" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+        </span>
+        <span class="brand-name">EdgeStream</span>
+      </a>
+
+      <div class="header-actions">
+        <span id="header-live-status" class="status-chip chip-idle" hidden>Offline</span>
+        <button type="button" id="btn-theme" class="ctrl-btn" aria-label="Switch color theme">
+          Light mode
+        </button>
+      </div>
     </div>
   </header>
 
   <main class="catalogue-page">
-    <!-- ── Live Broadcast section ─────────────────────────────────────── -->
+    <!-- Live Broadcast Section -->
     <section class="live-section" aria-label="Live broadcast">
-      <div class="catalogue-toolbar">
-        <div class="section-title">Live Broadcast</div>
-        <span id="live-status-hint" class="live-status-hint">Checking live status…</span>
+      <div class="section-head">
+        <h1 class="page-heading">Watch</h1>
+        <span id="live-status-hint" class="status-hint">Checking for live streams...</span>
       </div>
+
       <div id="live-slot" class="live-slot">
-        <div class="live-empty-card">Checking for an active live broadcast…</div>
+        <div class="live-quiet-bar">Checking live broadcast status...</div>
       </div>
     </section>
 
-    <!-- ── VOD Catalogue section ──────────────────────────────────────── -->
-    <section aria-label="Uploaded videos">
+    <!-- Video Library Section -->
+    <section id="library-section" class="library-section" aria-labelledby="library-heading">
       <div class="catalogue-toolbar">
-        <div class="section-title">Uploaded Videos (VOD)</div>
-        <div class="search-wrap">
-          <input type="search" id="search-input" class="search-input" placeholder="Search videos…" aria-label="Search videos" />
+        <div class="library-title-wrap">
+          <h2 id="library-heading" class="section-title">Video library</h2>
+          <span id="video-count" class="count-label"></span>
+        </div>
+
+        <div class="toolbar-controls">
+          <div class="search-wrap">
+            <input
+              type="search"
+              id="search-input"
+              class="search-input"
+              placeholder="Search videos..."
+              aria-label="Search videos"
+            />
+          </div>
+
+          <select id="sort-select" class="select-input" aria-label="Sort videos">
+            <option value="newest">Newest first</option>
+            <option value="title">Title A-Z</option>
+            <option value="shortest">Shortest first</option>
+          </select>
+
           <button type="button" id="refresh-btn" class="ctrl-btn">Refresh</button>
         </div>
       </div>
 
       <div id="video-grid" class="video-grid">
-        <div class="loading-msg">Loading videos…</div>
+        <div class="state-box">Loading video library...</div>
       </div>
-      <div id="error-msg" class="error-msg" style="display:none"></div>
+
+      <div id="error-box" class="state-box state-error" role="alert" hidden>
+        <p id="error-msg">Could not reach the video server. Check that the server is running.</p>
+        <button type="button" id="retry-btn" class="ctrl-btn primary">Try again</button>
+      </div>
     </section>
   </main>
 

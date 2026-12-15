@@ -37,6 +37,19 @@ def get_connection() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _ensure_columns(
+    conn: sqlite3.Connection, table_name: str, columns: dict[str, str]
+) -> None:
+    """Safely add new nullable/default columns to an existing SQLite table."""
+    existing = {
+        row["name"]
+        for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    }
+    for col_name, col_def in columns.items():
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+
+
 def init_db() -> None:
     """Create all tables if they do not exist. Called once at server startup."""
     # Ensure runtime directories exist
@@ -91,13 +104,43 @@ def init_db() -> None:
                 features_json   TEXT       -- JSON snapshot of input features
             );
 
-            -- ── Edge cache statistics (populated by experiment script) ─────────
+            -- ── Edge cache statistics (populated by experiment script or browser headers) ─
             CREATE TABLE IF NOT EXISTS cache_stats (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 recorded_at TEXT DEFAULT (datetime('now')),
                 hits        INTEGER DEFAULT 0,
                 misses      INTEGER DEFAULT 0,
                 total       INTEGER DEFAULT 0,
-                source      TEXT DEFAULT 'experiment'  -- 'experiment' or 'nginx-log'
+                source      TEXT DEFAULT 'experiment'  -- 'experiment', 'nginx-log', or 'viewer-header'
             );
         """)
+
+        _ensure_columns(
+            conn,
+            "sessions",
+            {
+                "video_title": "TEXT",
+                "stream_mode": "TEXT DEFAULT 'vod'",
+                "device_type": "TEXT",
+                "device_os": "TEXT",
+                "browser": "TEXT",
+                "delivery_method": "TEXT",
+                "ice_path": "TEXT",
+                "resolution": "TEXT",
+                "last_cache_status": "TEXT",
+                "is_paused": "INTEGER DEFAULT 0",
+            },
+        )
+        _ensure_columns(
+            conn,
+            "playback_events",
+            {
+                "stream_mode": "TEXT DEFAULT 'vod'",
+                "cache_status": "TEXT",
+                "resolution": "TEXT",
+                "packet_loss_pct": "REAL",
+                "rtt_ms": "REAL",
+                "dropped_frames": "INTEGER",
+                "is_paused": "INTEGER DEFAULT 0",
+            },
+        )

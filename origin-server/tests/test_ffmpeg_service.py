@@ -1,12 +1,14 @@
 """Tests for staged HLS processing and publication checks."""
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 from app import database
+from app.main import app
 from app.services import ffmpeg_service
 
 
@@ -103,6 +105,26 @@ class FfmpegServiceTests(unittest.TestCase):
         self.assertEqual(job["status"], "failed")
         run.assert_not_called()
         self.assertEqual(list(self.output_dir.iterdir()), [])
+
+    def test_thumbnail_endpoints_lazy_extract_and_serve_jpeg(self):
+        video_dir = self.output_dir / "video-1"
+        video_dir.mkdir()
+        (video_dir / "seg_00000_360p.ts").write_bytes(b"ts-data")
+
+        def fake_ffmpeg(command, **kwargs):
+            Path(command[-1]).write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+        with patch.object(ffmpeg_service.subprocess, "run", side_effect=fake_ffmpeg):
+            client = TestClient(app)
+            hls_res = client.get("/hls/video-1/thumbnail.jpg")
+            api_res = client.get("/videos/video-1/thumbnail")
+
+        self.assertEqual(hls_res.status_code, 200)
+        self.assertEqual(hls_res.headers["content-type"], "image/jpeg")
+        self.assertEqual(hls_res.content, b"\xff\xd8\xff\xe0fake-jpeg")
+        self.assertEqual(api_res.status_code, 200)
+        self.assertTrue((video_dir / "thumbnail.jpg").is_file())
 
 
 if __name__ == "__main__":

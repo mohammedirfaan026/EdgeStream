@@ -9,9 +9,7 @@ This module:
 
 The actual training is done by scripts/train.py (run offline after data collection).
 """
-import json
 import logging
-from pathlib import Path
 
 import joblib
 import pandas as pd

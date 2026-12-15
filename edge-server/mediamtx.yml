@@ -13,8 +13,12 @@ rtsp: no
 rtmp: no
 hls: yes
 hlsAddress: :8888
-hlsAlwaysRemux: no
-hlsVariant: lowLatency
+# Always remux live WebRTC into HLS as soon as a broadcaster publishes so public
+# HTTPS viewers do not hit 404s or wait for the next keyframe on first join.
+hlsAlwaysRemux: yes
+# Standard fMP4 avoids LL-HLS blocking ?_HLS_msn queries that stall behind CDN proxies
+# while still supporting H.264/VP9 video + Opus audio from WebRTC browsers.
+hlsVariant: fmp4
 hlsSegmentCount: 7
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms

@@ -1,101 +1,127 @@
 # EdgeStream AI
 
-A distributed video-on-demand and live WebRTC streaming platform demonstrating:
-- Ephemeral live camera/microphone broadcasting via WebRTC WHIP/WHEP (`MediaMTX` + `Coturn` TURN fallback)
-- Distributed VOD video delivery with Nginx edge caching (HLS segment caching + no-cache live signaling)
-- Adaptive Bitrate Streaming via `hls.js` for uploaded VODs
-- AI-based buffering prediction using `scikit-learn`
-- Tailscale support for cross-network Origin ↔ Edge ↔ AI communication
-
-> **Security Notice:** Admin upload, video deletion, and live-control endpoints (`/admin/*`, `/static/admin.html`) remain **unauthenticated**. Restrict access at your firewall, Tailscale ACLs, or reverse proxy before exposing the edge site publicly.
+Adaptive multi-bitrate video streaming (VOD HLS + low-latency Live WebRTC/HLS) with an Nginx caching edge layer and an AI-assisted Quality-of-Experience (QoE) monitoring dashboard.
 
 ---
 
-## Network & Deployment Topology
+## System Architecture
 
-Instead of hard-coded `10.1.x` / `192.168.1.x` addresses, configuration is centralized via environment files (`edge-server/.env` and `origin-server/.env`) and same-origin HTTPS paths:
+```text
+  [ Publisher / Admin ] --(Upload / WHIP Live)--> [ Origin Server :8000 ]
+                                                          |
+                                          VOD HLS + API + Live MediaMTX
+                                                          v
+  [ Viewer Browser ] <---(HLS / WebRTC / Edge)--- [ Edge Server :80 / :443 ]
+          |
+          +-----(Live & VOD Playback Telemetry)--> [ AI Monitoring Server :8001 ]
+                                                     - Live device & stream health
+                                                     - Cache & pipeline analytics
+                                                     - Buffering risk prediction
+```
 
-- **Origin Server (`origin-server/`, port `8000`):** FastAPI + SQLite + FFmpeg VOD transcoding + live session state & MediaMTX auth/reconciliation.
-- **Edge Server (`edge-server/`, ports `80/443`, `8189/udp+tcp`, `3478/udp+tcp`, `5349/tcp`, `49152-49200/udp`):** Nginx HTTPS reverse proxy + MediaMTX (`bluenviron/mediamtx:1.12.0`) + Coturn (`coturn/coturn:4.6.2-r13-alpine`).
-- **AI & Monitoring Server (`ai-monitoring-server/`, port `8001`):** Optional VOD telemetry ingestion & buffering risk prediction (proxied via `/ai/` on Edge HTTPS to avoid mixed content).
-
-See [`edge-server/README.md`](edge-server/README.md) for DNS/TLS setup, port forwarding, TURN configuration, startup order, Tailscale setup (`scripts/setup-tailscale.ps1` / `.sh`), and browser smoke checks.
+1. **Origin Server (`origin-server/`)**: FastAPI backend (port `8000`) with SQLite and FFmpeg. Handles video uploads, multi-bitrate adaptive HLS transcoding, video thumbnails, live stream state, and the Admin Studio (`origin-server/static/admin.html`).
+2. **Edge Server (`edge-server/`)**: Nginx caching proxy + MediaMTX WebRTC/HLS media server + Coturn TURN server. Caches VOD manifests and segments to reduce Origin load, terminates HTTPS/Tailscale Funnel traffic, and relays WHIP/WHEP WebRTC signaling and `/live-hls/` live streams.
+3. **Viewer Frontend (`viewer-frontend/`)**: Lightweight Daylight/Cinema web UI (`index.html`, `player.html`) with adaptive `hls.js` VOD playback, low-latency WebRTC live playback with automatic Live HLS fallback, and telemetry reporting (`js/metrics.js`). Synced into `origin-server/static/viewer/` by `origin-server/run.ps1`, and deployable standalone via `viewer-frontend/vercel.json`.
+4. **AI Monitoring Server (`ai-monitoring-server/`)**: FastAPI backend (port `8001`) + SQLite + `scikit-learn` buffering predictor. Tracks connected devices, active streams, edge cache hit/miss ratios, and upstream Origin/Edge health (`app/monitoring/analyzer.py`), and presents plain-English health diagnostics on `/dashboard`.
 
 ---
 
 ## Quick Start
 
-### Laptop A — Origin Server
+Copy and edit environment files first if running across separate hosts or Tailscale:
+- Origin config: `origin-server/.env.example` -> `origin-server/.env`
+- Edge config: `edge-server/.env.example` -> `edge-server/.env`
+- Tailscale Funnel setup (optional public HTTPS ingress): `scripts/setup-tailscale.ps1` (Windows) or `scripts/setup-tailscale.sh` (Linux/macOS)
+
+### 1. Origin Server (Port 8000)
 
 ```powershell
-# 1. Install FFmpeg — download from https://www.gyan.dev/ffmpeg/builds/
-# 2. Extract to C:\ffmpeg\ and add C:\ffmpeg\bin to system PATH
-# 3. Verify: ffmpeg -version
-
-cd D:\Edgestream\origin-server
-python -m venv .venv
+cd origin-server
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-
-# Copy viewer frontend into static directory
-xcopy /E /I ..\viewer-frontend ..\origin-server\static\viewer
-
-# Start server
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+.\run.ps1
 ```
 
-Admin UI:     http://192.168.1.10:8000/static/admin.html
-Viewer UI:    http://192.168.1.20/static/viewer/index.html
+- Local Admin Studio: `http://localhost:8000/static/admin.html`
+- Origin API docs: `http://localhost:8000/api/docs`
+- Running `.\run.ps1` also syncs `viewer-frontend/` into `origin-server/static/viewer/`.
 
-### Laptop B — Edge Server
+### 2. Edge Server (Port 80 / 443)
 
-See `edge-server/README.md` for platform-specific Nginx setup.
-
-### Laptop C — AI & Monitoring Server
+Run with Docker Compose (Nginx + MediaMTX + Coturn) or Windows native Nginx scripts. See [edge-server/README.md](edge-server/README.md) for setup details.
 
 ```powershell
-cd D:\Edgestream\ai-monitoring-server
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8001
+cd edge-server
+docker compose up -d
 ```
 
-Dashboard:    http://192.168.1.30:8001/dashboard
+### 3. AI & Monitoring Server (Port 8001)
+
+```powershell
+cd ai-monitoring-server
+.\.venv\Scripts\Activate.ps1
+.\run.ps1
+```
+
+- Monitoring Dashboard: `http://localhost:8001/dashboard`
+- Monitoring API docs: `http://localhost:8001/api/docs`
+
+### Optional: Vercel Frontends
+
+- `vercel.json` at repository root deploys the Admin UI (`origin-server/static/admin.html`) and WebRTC publisher helper.
+- `viewer-frontend/vercel.json` deploys the public Viewer UI and proxies API, HLS, and WHIP/WHEP requests with `no-store` cache rules for live stream routes.
 
 ---
 
 ## Project Structure
 
-```
-EdgeStream-AI/
-├── origin-server/      # Laptop A — FastAPI + FFmpeg
-├── edge-server/        # Laptop B — Nginx config
-├── ai-monitoring-server/ # Laptop C — FastAPI + scikit-learn
-├── viewer-frontend/    # Browser UI (served from Laptop A)
-├── experiments/        # Experiment scripts and results
-└── README.md
+```text
+EdgeStream/
+|-- origin-server/               # Origin API, FFmpeg HLS pipeline, Admin UI, synced viewer copy
+|   |-- app/                     # FastAPI routes (admin, videos, live), DB, and media services
+|   |-- static/admin.html        # Admin broadcast & VOD management console
+|   |-- static/viewer/           # FastAPI-served copy synced from viewer-frontend/
+|   `-- tests/                   # Origin & live streaming unit tests
+|-- edge-server/                 # Nginx VOD cache, MediaMTX live broker, Coturn config
+|   |-- conf/                    # Windows native Nginx config & MIME types
+|   |-- templates/               # Docker nginx.conf envsubst template
+|   |-- mediamtx.yml             # WHIP/WHEP + LL-HLS stream routing config
+|   `-- *.ps1                    # Windows Edge start/stop/status/cache helper scripts
+|-- viewer-frontend/             # Canonical Viewer UI source & Vercel proxy config
+|-- ai-monitoring-server/        # Telemetry API, end-to-end analyzer, ML predictor, Dashboard UI
+|   |-- app/monitoring/          # Event processor & plain-English QoE analyzer
+|   |-- app/prediction/          # Feature extraction, event labeler, baseline & ML inference
+|   |-- scripts/                 # Synthetic data generator, CSV exporter, offline model trainer
+|   |-- static/                  # Minimalist end-to-end Monitoring Dashboard UI
+|   `-- tests/                   # Prediction pipeline & monitoring analyzer unit tests
+|-- experiments/                 # Cache hit-ratio test script, network throttling guide, AI evaluation
+|-- scripts/                     # Tailscale Serve / Funnel configuration scripts
+`-- THIRD_PARTY_NOTICES.md       # Attribution notices for bundled third-party libraries
 ```
 
 ---
 
-## Development Status
+## Running Tests & Training
 
-| Phase | Description                  | Status      |
-|-------|------------------------------|-------------|
-| 1     | Environment Setup            | ✅ Complete  |
-| 2     | Origin Server                | ✅ Complete  |
-| 3     | Edge Server                  | ✅ Complete  |
-| 4     | Viewer Frontend              | ✅ Complete  |
-| 5     | AI & Monitoring Server       | ✅ Complete  |
-| 6     | Data Collection & Training   | 🟡 Pipeline complete; real LAN data pending |
-| 7     | Experiments                  | ⬜ Pending (must use measured LAN results) |
-| 8     | Demo Preparation             | ⬜ Pending   |
+Run unit tests for each backend from its directory:
 
-## Data integrity note
+```powershell
+cd origin-server
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
 
-The repository includes a synthetic-data generator only to verify the training
-pipeline and dashboard. It is not experimental evidence. `scripts/train.py`
-excludes `synth-` sessions by default; train a reportable model only after
-collecting controlled LAN playback sessions. Use `--include-synthetic` solely
-for a UI or pipeline dry run.
+```powershell
+cd ai-monitoring-server
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+To train the buffering prediction classifier from collected or synthetic telemetry and evaluate it against the 2-second buffer baseline:
+
+```powershell
+cd ai-monitoring-server
+.\.venv\Scripts\python.exe scripts\train.py
+```
+
+```powershell
+cd experiments\ai_evaluation
+..\..\ai-monitoring-server\.venv\Scripts\python.exe evaluate.py
+```

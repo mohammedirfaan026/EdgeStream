@@ -21,8 +21,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import joblib
-import numpy as np
-import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -36,7 +34,7 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from app.config import MODEL_PATH, BASELINE_BUFFER_THRESHOLD_S
+from app.config import MODEL_PATH
 from app.prediction.labeler import label_events_from_db
 from app.prediction.features import FEATURE_NAMES
 from app.prediction.baseline import predict_batch

@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.database import get_connection
+from app.services.ffmpeg_service import ensure_video_thumbnail
 from app.services.storage_service import get_hls_file
 
 router = APIRouter(tags=["videos"])
@@ -53,6 +54,7 @@ def list_videos():
             d["resolutions"] = json.loads(d.get("resolutions") or "[]")
         except (json.JSONDecodeError, TypeError):
             d["resolutions"] = []
+        d["thumbnail_url"] = f"/hls/{d['video_id']}/thumbnail.jpg"
         result.append(d)
 
     return JSONResponse(
@@ -77,7 +79,21 @@ def get_video(video_id: str) -> dict:
         d["resolutions"] = json.loads(d.get("resolutions") or "[]")
     except (json.JSONDecodeError, TypeError):
         d["resolutions"] = []
+    d["thumbnail_url"] = f"/hls/{d['video_id']}/thumbnail.jpg"
     return d
+
+
+@router.get("/videos/{video_id}/thumbnail")
+def serve_video_thumbnail(video_id: str):
+    """Serve the extracted first-frame JPEG thumbnail for a video."""
+    path = ensure_video_thumbnail(video_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Thumbnail not available.")
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 # ─── HLS file serving ─────────────────────────────────────────────────────────
@@ -117,6 +133,19 @@ def serve_hls_file(video_id: str, filename: str):
       .m3u8 quality playlists → cache for 1 hour (stable after processing)
       .ts   segments          → cache for 24 hours (immutable content)
     """
+    if filename == "thumbnail.jpg":
+        path = ensure_video_thumbnail(video_id)
+        if path is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Thumbnail not available for video '{video_id}'.",
+            )
+        return FileResponse(
+            path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
     # Only allow .m3u8 and .ts files
     if not (filename.endswith(".m3u8") or filename.endswith(".ts")):
         raise HTTPException(status_code=400, detail="Only .m3u8 and .ts files are served here.")

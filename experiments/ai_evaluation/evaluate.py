@@ -15,8 +15,6 @@ from pathlib import Path
 # Point to the ai-monitoring-server module
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "ai-monitoring-server"))
 
-import numpy as np
-import pandas as pd
 import joblib
 from sklearn.metrics import (
     classification_report,
@@ -25,7 +23,7 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
 )
-from app.config import MODEL_PATH, DATA_DIR, BASELINE_BUFFER_THRESHOLD_S
+from app.config import MODEL_PATH, BASELINE_BUFFER_THRESHOLD_S
 from app.prediction.features import FEATURE_NAMES
 from app.prediction.baseline import predict_batch
 from app.prediction.labeler import label_events_from_db

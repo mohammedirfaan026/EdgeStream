@@ -18,6 +18,11 @@ STATIC_DIR  = BASE_DIR / "static"
 AI_HOST = "0.0.0.0"
 AI_PORT = 8001
 
+# Optional peer endpoints for end-to-end health & title resolution
+ORIGIN_SERVER_URL = os.getenv("ORIGIN_SERVER_URL", "").strip().rstrip("/")
+EDGE_SERVER_URL   = os.getenv("EDGE_SERVER_URL", "").strip().rstrip("/")
+ACTIVE_SESSION_TIMEOUT_S = int(os.getenv("ACTIVE_SESSION_TIMEOUT_S", "45"))
+
 # ─── Prediction settings ──────────────────────────────────────────────────────
 # Probability threshold above which a prediction is flagged as HIGH risk.
 # Lower value → more sensitive (higher recall, more false alarms).

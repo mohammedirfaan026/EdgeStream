@@ -1,87 +1,268 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EdgeStream AI — Monitoring Dashboard</title>
-  <link rel="stylesheet" href="/static/css/dashboard.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+  <title>EdgeStream Monitor - End-to-End Stream Health</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231D4ED8'/%3E%3Cpolygon points='8,6 19,12 8,18' fill='%23fff'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("edgestream_monitor_theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.setAttribute("data-theme", saved);
+        } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="dashboard/static/css/dashboard.css" />
 </head>
 <body>
-  <header class="dash-header">
-    <div class="dash-header-inner">
-      <h1>EdgeStream <span>AI</span> — Monitoring</h1>
-      <div class="header-right">
-        <span class="model-badge" id="model-badge">Model: Loading…</span>
-        <span class="last-update" id="last-update">—</span>
+  <a class="skip-link" href="#main-content">Skip to stream overview</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-name">EdgeStream</span>
+        <span class="brand-sub">Stream Monitor</span>
+      </div>
+
+      <div class="topbar-controls">
+        <span class="sync-status" id="sync-status" aria-live="polite">Loading status...</span>
+
+        <button type="button" id="btn-test-data" class="ctrl-btn" aria-pressed="false" hidden>
+          Include test data
+        </button>
+
+        <button type="button" id="btn-pause-poll" class="ctrl-btn" aria-pressed="false">
+          Pause updates
+        </button>
+
+        <button type="button" id="btn-refresh" class="ctrl-btn">
+          Refresh
+        </button>
+
+        <button type="button" id="btn-theme" class="ctrl-btn" aria-label="Switch color theme">
+          Dark mode
+        </button>
       </div>
     </div>
   </header>
 
-  <main class="dash-main">
-
-    <!-- ── Row 1: Summary KPIs ───────────────────────────────────────── -->
-    <div class="kpi-row">
-      <div class="kpi-card">
-        <div class="kpi-label">Active Sessions</div>
-        <div class="kpi-value" id="kpi-active">—</div>
+  <main id="main-content" class="dash-main">
+    <div id="error-banner" class="state-banner state-error" role="alert" hidden>
+      <div class="state-banner-body">
+        <strong id="error-title">Could not update stream health</strong>
+        <p id="error-detail">Make sure the monitoring server is running and reachable, then try again.</p>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total Sessions</div>
-        <div class="kpi-value" id="kpi-total">—</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Avg Buffer</div>
-        <div class="kpi-value" id="kpi-buffer">—</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Buffering Events</div>
-        <div class="kpi-value" id="kpi-buf-events">—</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Cache Hit Ratio</div>
-        <div class="kpi-value" id="kpi-hit-ratio">—</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">AI High-Risk Alerts</div>
-        <div class="kpi-value" id="kpi-alerts">—</div>
-      </div>
+      <button type="button" id="btn-retry" class="ctrl-btn primary">Try again</button>
     </div>
 
-    <!-- ── Row 2: Charts ─────────────────────────────────────────────── -->
-    <div class="charts-row">
-      <div class="chart-card">
-        <div class="chart-title">Buffer Duration Over Time</div>
-        <canvas id="bufferChart" height="200"></canvas>
-      </div>
-      <div class="chart-card chart-card--small">
-        <div class="chart-title">Cache Performance</div>
-        <canvas id="cacheChart" height="200"></canvas>
-      </div>
+    <div id="loading-banner" class="state-banner state-loading" role="status">
+      Checking connected devices, stream quality, and delivery health...
     </div>
 
-    <!-- ── Row 3: AI Predictions table ──────────────────────────────── -->
-    <div class="table-card">
-      <div class="table-title">Recent AI Predictions (last 20)</div>
+    <!-- Primary focal point: Plain-English AI Stream Analysis -->
+    <section class="panel verdict-panel" id="verdict-panel" aria-labelledby="verdict-headline">
+      <div class="verdict-top">
+        <div class="verdict-copy">
+          <div class="verdict-kicker">
+            <span class="status-pill tone-idle" id="verdict-pill">Checking</span>
+            <span class="verdict-engine" id="verdict-engine">AI Health Analysis</span>
+          </div>
+          <h1 id="verdict-headline" class="verdict-headline">Checking stream status...</h1>
+          <p id="verdict-narrative" class="verdict-narrative">
+            Waiting for the first status check from the monitoring server.
+          </p>
+        </div>
+
+        <div class="verdict-score-box" id="verdict-score-box">
+          <div class="score-label">Overall experience</div>
+          <div class="score-value" id="verdict-score">Idle</div>
+          <div class="score-meter" aria-hidden="true">
+            <div class="score-meter-fill" id="verdict-score-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="verdict-insights" id="verdict-insights" hidden>
+        <div class="insight-col" id="findings-col">
+          <h2 class="sub-heading">What AI noticed</h2>
+          <ul class="insight-list" id="findings-list"></ul>
+        </div>
+        <div class="insight-col" id="recs-col">
+          <h2 class="sub-heading">Recommended actions</h2>
+          <ul class="insight-list" id="recs-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Key Numbers -->
+    <section class="summary-grid" aria-label="Streaming summary">
+      <div class="summary-item">
+        <div class="summary-label">Connected devices</div>
+        <div class="summary-value" id="kpi-connected">0</div>
+        <div class="summary-note" id="kpi-connected-note">No active viewers</div>
+      </div>
+
+      <div class="summary-item">
+        <div class="summary-label">Playback quality</div>
+        <div class="summary-value" id="kpi-experience">Idle</div>
+        <div class="summary-note" id="kpi-experience-note">Waiting for viewers</div>
+      </div>
+
+      <div class="summary-item">
+        <div class="summary-label">Fast edge delivery</div>
+        <div class="summary-value" id="kpi-cache">No data</div>
+        <div class="summary-note" id="kpi-cache-note">Populates during video playback</div>
+      </div>
+
+      <div class="summary-item">
+        <div class="summary-label">Pause warnings</div>
+        <div class="summary-value" id="kpi-warnings">0</div>
+        <div class="summary-note" id="kpi-warnings-note">Checking model status</div>
+      </div>
+    </section>
+
+    <!-- End-to-End Streaming Chain -->
+    <section class="panel" aria-labelledby="pipeline-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="pipeline-heading" class="panel-title">End-to-end streaming path</h2>
+          <p class="panel-subtitle">Health across every step from video storage to each viewer screen</p>
+        </div>
+      </div>
+
+      <div class="pipeline-grid" id="pipeline-grid">
+        <div class="pipeline-step" id="pipe-origin">
+          <div class="pipe-top">
+            <span class="pipe-stage">1. Video Source</span>
+            <span class="status-pill tone-idle" id="pipe-origin-badge">Checking</span>
+          </div>
+          <div class="pipe-main" id="pipe-origin-main">Origin Server</div>
+          <div class="pipe-detail" id="pipe-origin-detail">Checking connection...</div>
+        </div>
+
+        <div class="pipeline-step" id="pipe-edge">
+          <div class="pipe-top">
+            <span class="pipe-stage">2. Edge Delivery</span>
+            <span class="status-pill tone-idle" id="pipe-edge-badge">Passive</span>
+          </div>
+          <div class="pipe-main" id="pipe-edge-main">Cache &amp; Proxy</div>
+          <div class="pipe-detail" id="pipe-edge-detail">Waiting for playback requests</div>
+        </div>
+
+        <div class="pipeline-step" id="pipe-viewers">
+          <div class="pipe-top">
+            <span class="pipe-stage">3. Viewer Devices</span>
+            <span class="status-pill tone-idle" id="pipe-viewers-badge">0 live</span>
+          </div>
+          <div class="pipe-main" id="pipe-viewers-main">Connected Screens</div>
+          <div class="pipe-detail" id="pipe-viewers-detail">No devices watching</div>
+        </div>
+
+        <div class="pipeline-step" id="pipe-ai">
+          <div class="pipe-top">
+            <span class="pipe-stage">4. AI Analysis</span>
+            <span class="status-pill tone-idle" id="pipe-ai-badge">Ready</span>
+          </div>
+          <div class="pipe-main" id="pipe-ai-main">Pause Predictor</div>
+          <div class="pipe-detail" id="pipe-ai-detail">Loading model status...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Connected Devices & Individual Experience -->
+    <section class="panel" aria-labelledby="devices-heading">
+      <div class="panel-header panel-header--wrap">
+        <div>
+          <h2 id="devices-heading" class="panel-title">Devices &amp; viewing experience</h2>
+          <p class="panel-subtitle">See who is connected, what they are watching, and how smoothly it plays</p>
+        </div>
+
+        <div class="devices-toolbar">
+          <div class="tab-group" role="tablist" aria-label="Session view">
+            <button type="button" role="tab" id="tab-active" class="tab-btn active" aria-selected="true">
+              Watching now (<span id="count-active">0</span>)
+            </button>
+            <button type="button" role="tab" id="tab-recent" class="tab-btn" aria-selected="false">
+              Recent history (<span id="count-recent">0</span>)
+            </button>
+          </div>
+
+          <input type="search" id="device-search" class="search-input" placeholder="Filter by device or video..." aria-label="Filter devices or videos" />
+        </div>
+      </div>
+
+      <div id="devices-list" class="devices-list">
+        <div class="empty-box">Checking connected devices...</div>
+      </div>
+    </section>
+
+    <!-- Content Breakdown + Playback Steadiness Chart -->
+    <div class="split-grid">
+      <section class="panel" aria-labelledby="content-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="content-heading" class="panel-title">What people are watching</h2>
+            <p class="panel-subtitle">Live streams and videos grouped by title</p>
+          </div>
+        </div>
+        <div id="content-list" class="content-list">
+          <div class="empty-box">No stream titles recorded yet.</div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="chart-heading">
+        <div class="panel-header panel-header--wrap">
+          <div>
+            <h2 id="chart-heading" class="panel-title">How steady has playback buffer been?</h2>
+            <p class="panel-subtitle" id="chart-subtitle">Recent buffer ahead in seconds (below 2s increases pause risk)</p>
+          </div>
+          <div class="tab-group" role="group" aria-label="Chart metric">
+            <button type="button" class="tab-btn active" data-chart-mode="buffer">Buffer</button>
+            <button type="button" class="tab-btn" data-chart-mode="speed">Speed</button>
+            <button type="button" class="tab-btn" data-chart-mode="risk">Pause risk</button>
+          </div>
+        </div>
+
+        <div id="chart-container" class="chart-box">
+          <div class="empty-box">No timeline readings yet. Start playing a video to trace stability.</div>
+        </div>
+        <div id="chart-readout" class="chart-readout" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <!-- Recent AI Checks -->
+    <section class="panel" aria-labelledby="checks-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="checks-heading" class="panel-title">Recent AI checks</h2>
+          <p class="panel-subtitle">Latest 20 automated assessments from connected players</p>
+        </div>
+      </div>
       <div class="table-wrap">
-        <table id="pred-table">
+        <table class="checks-table">
           <thead>
             <tr>
               <th>Time</th>
-              <th>Risk Score</th>
-              <th>Label</th>
-              <th>Source</th>
+              <th>Device</th>
+              <th>Watching</th>
+              <th>Pause chance</th>
+              <th>Assessment</th>
+              <th>Engine</th>
             </tr>
           </thead>
-          <tbody id="pred-tbody">
-            <tr><td colspan="4" class="empty-row">Waiting for predictions…</td></tr>
+          <tbody id="checks-tbody">
+            <tr><td colspan="6" class="empty-cell">Waiting for playback checks...</td></tr>
           </tbody>
         </table>
       </div>
-    </div>
-
+    </section>
   </main>
 
-  <script src="/static/js/dashboard.js"></script>
+  <script src="dashboard/static/js/dashboard.js"></script>
 </body>
 </html>

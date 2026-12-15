@@ -20,8 +20,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import CORS_ORIGINS, STATIC_DIR
+from app.config import ACTIVE_SESSION_TIMEOUT_S, CORS_ORIGINS, STATIC_DIR
 from app.database import get_connection, init_db
+from app.monitoring.analyzer import cleanup_stale_sessions
 from app.prediction import model as model_module
 from app.routes import dashboard as dashboard_router
 from app.routes import metrics as metrics_router
@@ -51,6 +52,9 @@ app.add_middleware(
 @app.on_event("startup")
 async def on_startup():
     init_db()
+    with get_connection() as conn:
+        cleanup_stale_sessions(conn, ACTIVE_SESSION_TIMEOUT_S)
+
     loaded = model_module.load_model()
     if loaded:
         logger.info("Prediction model loaded — using ML model.")
@@ -63,18 +67,14 @@ async def on_startup():
 
 async def _session_cleanup_loop():
     """
-    Mark sessions inactive if they haven't sent data in 90 seconds.
-    Runs every 30 seconds in the background.
+    Mark sessions inactive if they haven't sent data within ACTIVE_SESSION_TIMEOUT_S.
+    Runs every 15 seconds in the background.
     """
     while True:
-        await asyncio.sleep(30)
+        await asyncio.sleep(15)
         try:
             with get_connection() as conn:
-                conn.execute(
-                    """UPDATE sessions SET is_active = 0
-                       WHERE is_active = 1
-                       AND last_seen < datetime('now', '-90 seconds')"""
-                )
+                cleanup_stale_sessions(conn, ACTIVE_SESSION_TIMEOUT_S)
         except Exception as exc:
             logger.warning("Session cleanup error: %s", exc)
 
@@ -88,6 +88,7 @@ app.include_router(dashboard_router.router)
 # ── Static files ──────────────────────────────────────────────────────────────
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/dashboard/static", StaticFiles(directory=str(STATIC_DIR)), name="dashboard-static")
 
 
 # ── Health check and root ──────────────────────────────────────────────────────

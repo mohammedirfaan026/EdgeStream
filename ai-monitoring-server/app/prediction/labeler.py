@@ -16,7 +16,6 @@ Data leakage note:
 """
 import sqlite3
 import pandas as pd
-from pathlib import Path
 from app.config import DB_PATH, LOOKAHEAD_SECONDS
 
 
@@ -26,8 +25,16 @@ def label_events_from_db() -> pd.DataFrame:
     Returns a DataFrame ready for train/test split and model training.
     """
     conn = sqlite3.connect(str(DB_PATH))
+    cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(playback_events)").fetchall()
+    }
+    where_clause = (
+        "WHERE COALESCE(stream_mode, 'vod') != 'live-webrtc'"
+        if "stream_mode" in cols
+        else ""
+    )
     df = pd.read_sql_query(
-        """
+        f"""
         SELECT
             session_id,
             recorded_at,
@@ -39,6 +46,7 @@ def label_events_from_db() -> pd.DataFrame:
             is_buffering,
             quality_level
         FROM playback_events
+        {where_clause}
         ORDER BY session_id, recorded_at
         """,
         conn,
@@ -68,7 +76,7 @@ def label_events_from_db() -> pd.DataFrame:
 
     # ── Attach look-ahead label ───────────────────────────────────────────────
     labels = []
-    for idx, row in df.iterrows():
+    for _, row in df.iterrows():
         t_start = row["recorded_at"]
         t_end   = t_start + pd.Timedelta(seconds=LOOKAHEAD_SECONDS)
 

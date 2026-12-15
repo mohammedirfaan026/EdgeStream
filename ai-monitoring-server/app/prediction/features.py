@@ -6,7 +6,7 @@ The feature set used for model training and inference:
   bitrate_kbps  — current estimated playback bitrate
   dl_speed_kbps — recent segment download throughput
   dl_time_ms    — recent segment download time
-  buffer_trend  — change in buffer level over the last 3 readings
+  buffer_trend  — change in buffer level from the previous reading
                   (positive = buffer growing, negative = shrinking)
 
 buffer_trend requires reading recent history from the DB, so it cannot
@@ -16,7 +16,6 @@ IMPORTANT: All features must be available AT prediction time.
 Do not use any future-event data as a feature (that would be data leakage).
 """
 import sqlite3
-import json
 from app.config import DB_PATH
 
 # Names must match exactly what train.py uses
@@ -55,11 +54,6 @@ def extract_features(session_id: str, current: dict) -> dict:
         "buffer_trend":  buffer_trend,
     }
     return features
-
-
-def features_to_list(features: dict) -> list:
-    """Convert feature dict to an ordered list matching FEATURE_NAMES."""
-    return [features[name] for name in FEATURE_NAMES]
 
 
 def _compute_buffer_trend(session_id: str, buffer_now: float) -> float:

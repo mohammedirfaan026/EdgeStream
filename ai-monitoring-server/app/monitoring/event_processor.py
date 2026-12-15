@@ -48,13 +48,3 @@ def process_buffering(
         return True
 
     return False
-
-
-def get_session_buffering_count(session_id: str) -> int:
-    """Return the total number of buffering events for a session."""
-    with get_connection() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) as cnt FROM buffering_events WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-    return row["cnt"] if row else 0

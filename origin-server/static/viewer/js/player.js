@@ -1,31 +1,46 @@
 /**
- * player.js — Unified player for VOD HLS streams (?id=...) and Live WebRTC/WHEP (?mode=live).
+ * player.js - Unified player for VOD HLS streams (?id=...) and Live WebRTC/WHEP (?mode=live).
  *
  * Uses same-origin HTTPS/HTTP endpoints so public HTTPS deployments never fail
- * due to mixed content. VOD playback continues to use hls.js through Nginx cache.
+ * due to mixed content. Preserves WebRTC WHIP/WHEP + Live HLS fallback.
  */
-// ── DOM references ────────────────────────────────────────────────────────────
+
 const playerContainer  = document.getElementById("player-container");
 const videoEl          = document.getElementById("videoEl");
 const qualitySelect    = document.getElementById("quality-select");
 const speedSelect      = document.getElementById("speed-select");
 const vodSelectors     = document.getElementById("vod-selectors");
 const statQuality      = document.getElementById("stat-quality");
+const statHealth       = document.getElementById("stat-health");
 const statBuffer       = document.getElementById("stat-buffer");
+const statBufferLabel  = document.getElementById("stat-buffer-label");
 const statBitrate      = document.getElementById("stat-bitrate");
+const statBitrateLabel = document.getElementById("stat-bitrate-label");
 const statCache        = document.getElementById("stat-cache");
 const titleEl          = document.getElementById("video-title");
-const descCard         = document.getElementById("desc-card");
 const descEl           = document.getElementById("video-description");
 const bufferingSpinner = document.getElementById("buffering-spinner");
 const spinnerLabel     = document.getElementById("spinner-label");
 const replayOverlay    = document.getElementById("replay-overlay");
 const overlayReplayBtn = document.getElementById("overlay-replay-btn");
+const autoplayOverlay  = document.getElementById("autoplay-overlay");
+const overlayPlayBtn   = document.getElementById("overlay-play-btn");
+const unmuteBanner     = document.getElementById("unmute-banner");
 const errorOverlay     = document.getElementById("error-overlay");
 const errorOverlayMsg  = document.getElementById("error-overlay-msg");
 const retryBtn         = document.getElementById("retry-btn");
 const headerLivePill   = document.getElementById("header-live-pill");
+const btnTheme         = document.getElementById("btn-theme");
 
+const btnToggleDetails = document.getElementById("btn-toggle-details");
+const techDetails      = document.getElementById("tech-details");
+const btnStepDown      = document.getElementById("btn-step-down");
+const btnDismissWarn   = document.getElementById("btn-dismiss-warn");
+const bufferingWarn    = document.getElementById("buffering-warning");
+
+const seekRow       = document.getElementById("seek-row");
+const seekSlider    = document.getElementById("seek-slider");
+const seekBuffered  = document.getElementById("seek-buffered");
 const btnPlay       = document.getElementById("btn-play");
 const btnReplay     = document.getElementById("btn-replay");
 const btnRew        = document.getElementById("btn-rew");
@@ -37,25 +52,53 @@ const btnPip        = document.getElementById("btn-pip");
 const btnFullscreen = document.getElementById("btn-fullscreen");
 const timeDisplay   = document.getElementById("time-display");
 
-// ── Read mode & ID from URL query string ──────────────────────────────────────
+// ── Theme toggle ─────────────────────────────────────────────────────────────
+function syncThemeButton() {
+  const current = document.documentElement.getAttribute("data-theme") || "dark";
+  btnTheme.textContent = current === "dark" ? "Light mode" : "Dark mode";
+}
+btnTheme.addEventListener("click", () => {
+  const current = document.documentElement.getAttribute("data-theme") || "dark";
+  const next = current === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  try {
+    localStorage.setItem("edgestream_viewer_theme", next);
+  } catch (_) {}
+  syncThemeButton();
+});
+syncThemeButton();
+
+// Use custom unified bar instead of duplicating native browser controls
+videoEl.controls = false;
+
+// ── Read mode & ID from URL query string ─────────────────────────────────────
 const params       = new URLSearchParams(window.location.search);
 const mode         = params.get("mode") === "live" ? "live" : "vod";
 const videoId      = params.get("id");
 const liveSessionQ = params.get("session");
 
 if (mode === "vod" && !videoId) {
-  document.body.innerHTML = '<p style="color:#f87171;padding:2rem">No video ID specified. <a href="index.html" style="color:#3b82f6">Go back</a></p>';
+  document.body.innerHTML =
+    '<p style="color:#FECACA;padding:2rem">No video ID specified. <a href="index.html" style="color:#93C5FD">Return to library</a></p>';
   throw new Error("No video ID");
 }
 
 function getApiBase() {
+  const qsServer = (params.get("server") || "").trim().replace(/\/+$/, "");
+  if (qsServer && (/^https:\/\//i.test(qsServer) || (window.location.protocol !== "https:" && /^http:\/\//i.test(qsServer)))) {
+    return qsServer;
+  }
   if (window.EDGESTREAM_CONFIG && window.EDGESTREAM_CONFIG.apiBase) {
     return window.EDGESTREAM_CONFIG.apiBase.replace(/\/+$/, "");
   }
   return window.location.origin;
 }
 
-// ── Shared state (read by metrics.js) ─────────────────────────────────────────
+function shouldUseHttpsForPublicLive() {
+  if (window.EDGESTREAM_CONFIG?.liveTransport === "hls") return true;
+  return window.location.hostname.endsWith(".vercel.app");
+}
+
 function createSessionId() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -63,14 +106,24 @@ function createSessionId() {
   return `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+// ── Shared state (read by metrics.js) ────────────────────────────────────────
 window.edgeStream = {
   mode,
   videoId,
+  videoTitle: "",
   hls: null,
   webrtc: null,
+  liveHlsActive: false,
+  trackedLiveSessionId: liveSessionQ || null,
+  icePath: null,
+  currentResolution: null,
   sessionId: createSessionId(),
   lastFragDuration: 0,
   lastFragSpeed: 0,
+  lastCacheStatus: null,
+  pendingCacheHits: 0,
+  pendingCacheMisses: 0,
+  warnDismissed: false,
 };
 
 const activeBaseUrl = getApiBase();
@@ -78,10 +131,14 @@ let statsInterval = null;
 let livePollInterval = null;
 let trackedLiveSessionId = liveSessionQ || null;
 let connectedLiveSessionId = null;
+let failedLiveSessionId = null;
 let liveHlsActive = false;
 let webrtcFallbackTimer = null;
+let liveRetryTimer = null;
+let liveFrameTimer = null;
+let isSeeking = false;
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────────────
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const s = Math.floor(sec);
@@ -90,12 +147,23 @@ function formatTime(sec) {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
+function formatMbps(kbps) {
+  if (!kbps || kbps <= 0) return "Measuring...";
+  if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`;
+  return `${Math.round(kbps)} kbps`;
+}
+
+function setHealthChip(tone, text) {
+  statHealth.className = `status-chip chip-${tone}`;
+  statHealth.textContent = text;
+}
+
 function updatePlayButton() {
-  btnPlay.textContent = videoEl.paused ? "▶ Play" : "⏸ Pause";
+  btnPlay.textContent = videoEl.paused ? "Play" : "Pause";
 }
 
 function updateMuteButton() {
-  btnMute.textContent = (videoEl.muted || videoEl.volume === 0) ? "🔇" : "🔊";
+  btnMute.textContent = (videoEl.muted || videoEl.volume === 0) ? "Unmute" : "Mute";
 }
 
 function updateTimeDisplay() {
@@ -103,56 +171,113 @@ function updateTimeDisplay() {
     timeDisplay.textContent = "LIVE";
     return;
   }
-  timeDisplay.textContent = `${formatTime(videoEl.currentTime)} / ${formatTime(videoEl.duration)}`;
+  const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+  timeDisplay.textContent = `${formatTime(videoEl.currentTime)} / ${formatTime(dur)}`;
+
+  if (!isSeeking && dur > 0) {
+    seekSlider.max = dur.toFixed(1);
+    seekSlider.value = videoEl.currentTime.toFixed(1);
+  }
+  if (dur > 0 && videoEl.buffered.length > 0) {
+    for (let i = 0; i < videoEl.buffered.length; i++) {
+      if (videoEl.buffered.start(i) <= videoEl.currentTime && videoEl.currentTime <= videoEl.buffered.end(i)) {
+        const pct = Math.min(100, (videoEl.buffered.end(i) / dur) * 100);
+        seekBuffered.style.width = `${pct.toFixed(1)}%`;
+        break;
+      }
+    }
+  }
 }
 
-function showSpinner(label = "") {
+function showSpinner(label = "Loading video...") {
   spinnerLabel.textContent = label;
-  bufferingSpinner.style.display = "flex";
+  bufferingSpinner.hidden = false;
 }
 
 function hideSpinner() {
   spinnerLabel.textContent = "";
-  bufferingSpinner.style.display = "none";
+  bufferingSpinner.hidden = true;
 }
 
-function showStateOverlay(message, isError = true) {
+function showStateOverlay(message) {
   hideSpinner();
   errorOverlayMsg.textContent = message;
-  errorOverlayMsg.className = isError ? "overlay-msg" : "overlay-msg overlay-info";
-  errorOverlay.style.display = "flex";
+  errorOverlay.hidden = false;
 }
 
 function replayVideo() {
   if (mode === "live") return;
-  replayOverlay.style.display = "none";
-  errorOverlay.style.display = "none";
+  replayOverlay.hidden = true;
+  errorOverlay.hidden = true;
   videoEl.currentTime = 0;
   videoEl.play().catch(() => {});
 }
 
-// ── Live WebRTC/WHEP mode ─────────────────────────────────────────────────────
+// ── Details & Warning Controls ───────────────────────────────────────────────
+btnToggleDetails.addEventListener("click", () => {
+  const expanded = btnToggleDetails.getAttribute("aria-expanded") === "true";
+  btnToggleDetails.setAttribute("aria-expanded", String(!expanded));
+  techDetails.hidden = expanded;
+  btnToggleDetails.textContent = expanded ? "Stream details" : "Hide details";
+});
+
+btnDismissWarn.addEventListener("click", () => {
+  window.edgeStream.warnDismissed = true;
+  bufferingWarn.hidden = true;
+});
+
+btnStepDown.addEventListener("click", () => {
+  const hls = window.edgeStream.hls;
+  if (!hls || !hls.levels || hls.levels.length === 0) return;
+  const activeIdx = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel;
+  const targetIdx = Math.max(0, activeIdx - 1);
+  hls.currentLevel = targetIdx;
+  qualitySelect.value = String(targetIdx);
+  const lvl = hls.levels[targetIdx];
+  const label = lvl?.name || (lvl?.height ? `${lvl.height}p` : `Level ${targetIdx}`);
+  window.edgeStream.currentResolution = label;
+  statQuality.textContent = `Quality: ${label}`;
+  bufferingWarn.hidden = true;
+});
+
+// ── Live WebRTC/WHEP mode ────────────────────────────────────────────────────
 function configureLiveUi() {
-  headerLivePill.style.display = "inline-flex";
-  btnReplay.style.display = "none";
-  btnRew.style.display = "none";
-  btnFwd.style.display = "none";
-  btnLoop.style.display = "none";
-  vodSelectors.style.display = "none";
+  headerLivePill.hidden = false;
+  seekRow.hidden = true;
+  btnReplay.hidden = true;
+  btnRew.hidden = true;
+  btnFwd.hidden = true;
+  btnLoop.hidden = true;
+  vodSelectors.hidden = true;
   timeDisplay.textContent = "LIVE";
-  statQuality.textContent = "Stream: Live";
-  statBuffer.textContent = "Mode: WebRTC";
-  statBitrate.textContent = "Latency: Real-time";
-  statCache.textContent = "Source: WHEP";
+
+  statQuality.textContent = "Live stream";
+  setHealthChip("idle", "Connecting");
+  statBufferLabel.textContent = "Stream mode";
+  statBuffer.textContent = "Low-delay live";
+  statBitrateLabel.textContent = "Incoming speed";
+  statBitrate.textContent = "Measuring...";
+  statCache.textContent = "Direct live";
 }
 
 function teardownWebRtc() {
   connectedLiveSessionId = null;
   liveHlsActive = false;
+  window.edgeStream.liveHlsActive = false;
   if (webrtcFallbackTimer) {
     clearTimeout(webrtcFallbackTimer);
     webrtcFallbackTimer = null;
   }
+  if (liveRetryTimer) {
+    clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+  }
+  if (liveFrameTimer) {
+    clearTimeout(liveFrameTimer);
+    liveFrameTimer = null;
+  }
+  if (autoplayOverlay) autoplayOverlay.hidden = true;
+  if (unmuteBanner) unmuteBanner.hidden = true;
   if (window.edgeStream.webrtc) {
     window.edgeStream.webrtc.stop(false);
     window.edgeStream.webrtc = null;
@@ -164,65 +289,157 @@ function teardownWebRtc() {
   if (videoEl.srcObject) {
     videoEl.srcObject = null;
   }
+  videoEl.removeAttribute("src");
 }
 
-function connectLiveHlsFallback(liveData) {
+async function attemptLivePlay() {
+  errorOverlay.hidden = true;
+  autoplayOverlay.hidden = true;
+  try {
+    await videoEl.play();
+    unmuteBanner.hidden = !videoEl.muted;
+  } catch (_) {
+    videoEl.muted = true;
+    updateMuteButton();
+    try {
+      await videoEl.play();
+      unmuteBanner.hidden = false;
+    } catch (_err2) {
+      hideSpinner();
+      autoplayOverlay.hidden = false;
+    }
+  }
+}
+
+function connectLiveHlsFallback(liveData, opts = {}) {
+  const allowWebRtcFallback = opts.allowWebRtcFallback !== false;
   const streamPath = liveData?.session?.stream_path;
   if (!streamPath) {
-    showStateOverlay("WebRTC playback failed and no live HLS stream path is available.", true);
+    failedLiveSessionId = liveData?.session?.session_id || trackedLiveSessionId || "missing";
+    showStateOverlay("Live stream connection failed and no live stream path is available.");
     return;
   }
 
   teardownWebRtc();
   connectedLiveSessionId = liveData.session?.session_id || null;
   liveHlsActive = true;
+  window.edgeStream.liveHlsActive = true;
 
   const hlsUrl = `${activeBaseUrl}/live-hls/${encodeURIComponent(streamPath)}/index.m3u8`;
-  errorOverlay.style.display = "none";
-  showSpinner("Switching to HTTPS live stream…");
-  statBuffer.textContent = "Mode: HLS (Live)";
-  statBitrate.textContent = "Latency: ~3–6s";
-  statCache.textContent = "Source: Live HTTPS";
+  const isVercelProxy = window.location.hostname.endsWith(".vercel.app");
 
-  const tryPlay = async () => {
-    hideSpinner();
-    errorOverlay.style.display = "none";
-    try {
-      await videoEl.play();
-    } catch (_) {
-      videoEl.muted = true;
-      updateMuteButton();
-      videoEl.play().catch(() => {});
+  errorOverlay.hidden = true;
+  showSpinner("Loading live video...");
+  setHealthChip("idle", "Connecting");
+  statBufferLabel.textContent = "Stream mode";
+  statBuffer.textContent = "HTTPS Live Stream";
+  statCache.textContent = "HTTPS Live Stream";
+
+  let hlsRetryCount = 0;
+  let mediaRecovered = false;
+  const maxRetries = 6;
+
+  const failLiveHls = () => {
+    if (!liveHlsActive) return;
+    liveHlsActive = false;
+    window.edgeStream.liveHlsActive = false;
+    if (liveFrameTimer) {
+      clearTimeout(liveFrameTimer);
+      liveFrameTimer = null;
     }
+    if (allowWebRtcFallback && liveData.whep_url) {
+      connectWebRtcViewer(liveData, { allowHlsFallback: false });
+      return;
+    }
+    failedLiveSessionId = connectedLiveSessionId;
+    setHealthChip("issue", "Disconnected");
+    showStateOverlay("Live stream playback failed. Please confirm the broadcaster camera is active and try again.");
   };
+
+  // Avoid hanging forever on a black screen if frames never decode
+  liveFrameTimer = setTimeout(() => {
+    if (!liveHlsActive) return;
+    if (videoEl.readyState < 2 && autoplayOverlay.hidden) {
+      if (allowWebRtcFallback && liveData.whep_url) {
+        connectWebRtcViewer(liveData, { allowHlsFallback: false });
+      } else {
+        failLiveHls();
+      }
+    }
+  }, 16000);
 
   if (typeof Hls !== "undefined" && Hls.isSupported()) {
     const hls = new Hls({
-      lowLatencyMode: true,
+      lowLatencyMode: !isVercelProxy,
       liveSyncDurationCount: 3,
+      liveMaxLatencyDurationCount: 10,
+      maxBufferLength: 12,
       enableWorker: true,
+      manifestLoadingMaxRetry: 8,
+      manifestLoadingRetryDelay: 1000,
+      manifestLoadingMaxRetryTimeout: 12000,
+      levelLoadingMaxRetry: 8,
+      levelLoadingRetryDelay: 1000,
+      fragLoadingMaxRetry: 8,
+      fragLoadingRetryDelay: 1000,
     });
     window.edgeStream.hls = hls;
     hls.loadSource(hlsUrl);
     hls.attachMedia(videoEl);
-    hls.on(Hls.Events.MANIFEST_PARSED, tryPlay);
+
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      showSpinner("Starting live video...");
+      attemptLivePlay();
+    });
+
     hls.on(Hls.Events.ERROR, (_ev, data) => {
-      if (data.fatal) {
-        liveHlsActive = false;
-        statBuffer.textContent = "State: Failed";
-        showStateOverlay("Live stream playback failed over both WebRTC and HTTPS HLS.", true);
+      if (!liveHlsActive || !data.fatal) return;
+
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
+        mediaRecovered = true;
+        hls.recoverMediaError();
+        return;
       }
+
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && hlsRetryCount < maxRetries) {
+        hlsRetryCount += 1;
+        showSpinner(`Preparing live stream (${hlsRetryCount}/${maxRetries})...`);
+        liveRetryTimer = setTimeout(() => {
+          if (!liveHlsActive || window.edgeStream.hls !== hls) return;
+          hls.loadSource(hlsUrl);
+          hls.startLoad();
+        }, 2000);
+        return;
+      }
+
+      console.warn("Fatal live HLS playback error:", {
+        type: data.type,
+        details: data.details,
+        status: data.response?.code,
+        url: data.context?.url,
+      });
+      failLiveHls();
     });
   } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
-    videoEl.src = hlsUrl;
-    videoEl.addEventListener("loadedmetadata", tryPlay, { once: true });
-    videoEl.addEventListener("error", () => {
-      liveHlsActive = false;
-      showStateOverlay("Live stream playback failed over both WebRTC and HTTPS HLS.", true);
-    }, { once: true });
+    let nativeRetries = 0;
+    const startNative = () => {
+      videoEl.src = `${hlsUrl}?t=${Date.now()}`;
+      attemptLivePlay();
+    };
+    const onNativeError = () => {
+      if (!liveHlsActive) return;
+      if (nativeRetries < 5) {
+        nativeRetries += 1;
+        showSpinner(`Preparing live stream (${nativeRetries}/5)...`);
+        liveRetryTimer = setTimeout(startNative, 2000);
+        return;
+      }
+      failLiveHls();
+    };
+    videoEl.addEventListener("error", onNativeError, { once: false });
+    startNative();
   } else {
-    liveHlsActive = false;
-    showStateOverlay("WebRTC failed and HLS is not supported in this browser.", true);
+    failLiveHls();
   }
 }
 
@@ -239,21 +456,36 @@ async function fetchLiveState() {
 function applyLiveMetadata(session) {
   if (!session) return;
   trackedLiveSessionId = session.session_id;
-  document.title = `${session.title} (LIVE) — EdgeStream AI`;
+  window.edgeStream.trackedLiveSessionId = session.session_id;
+  window.edgeStream.videoTitle = session.title || "Live Broadcast";
+  document.title = `${session.title} (LIVE) - EdgeStream`;
   titleEl.textContent = session.title;
   if (session.description) {
     descEl.textContent = session.description;
-    descCard.style.display = "block";
+    descEl.hidden = false;
   } else {
-    descCard.style.display = "none";
+    descEl.hidden = true;
   }
 }
 
-async function connectWebRtcViewer(liveData) {
+async function connectWebRtcViewer(liveData, opts = {}) {
+  const allowHlsFallback = opts.allowHlsFallback !== false;
   teardownWebRtc();
-  errorOverlay.style.display = "none";
-  showSpinner("Connecting to live stream…");
-  statCache.textContent = "Source: Connecting…";
+  errorOverlay.hidden = true;
+  showSpinner("Connecting to live stream...");
+  setHealthChip("idle", "Connecting");
+  statCache.textContent = "Connecting...";
+
+  const handleFailure = () => {
+    if (allowHlsFallback && !liveHlsActive) {
+      connectLiveHlsFallback(liveData, { allowWebRtcFallback: false });
+      return;
+    }
+    teardownWebRtc();
+    failedLiveSessionId = liveData.session?.session_id || trackedLiveSessionId;
+    setHealthChip("issue", "Disconnected");
+    showStateOverlay("Could not connect to the live stream. Check network connectivity and try again.");
+  };
 
   const client = new window.EdgeStreamWebRtcClient({
     url: liveData.whep_url,
@@ -266,33 +498,24 @@ async function connectWebRtcViewer(liveData) {
           clearTimeout(webrtcFallbackTimer);
           webrtcFallbackTimer = null;
         }
-        hideSpinner();
-        errorOverlay.style.display = "none";
-        statBuffer.textContent = "State: Connected";
-        try {
-          await videoEl.play();
-        } catch (_) {
-          // Autoplay with audio may be blocked; fall back to muted playback so video starts immediately.
-          videoEl.muted = true;
-          updateMuteButton();
-          videoEl.play().catch(() => {});
-        }
+        errorOverlay.hidden = true;
+        statBuffer.textContent = "Low-delay live";
+        attemptLivePlay();
       } else if (state === "failed") {
-        if (!liveHlsActive) {
-          connectLiveHlsFallback(liveData);
-        }
+        handleFailure();
       } else if (state === "disconnected") {
-        statBuffer.textContent = "State: Reconnecting…";
-        showSpinner("Live connection interrupted…");
+        setHealthChip("watch", "Reconnecting");
+        showSpinner("Live connection interrupted...");
       }
     },
     onIcePath: (kind) => {
-      const label = kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct");
-      statCache.textContent = `Source: WebRTC (${label})`;
+      const label = kind === "relay" ? "Relay Server" : (kind === "stun" ? "Assisted Peer" : "Direct Peer");
+      window.edgeStream.icePath = label;
+      statCache.textContent = `Live (${label})`;
     },
     onError: () => {
       if (!liveHlsActive && (!window.edgeStream.webrtc || window.edgeStream.webrtc.pc?.connectionState === "failed")) {
-        connectLiveHlsFallback(liveData);
+        handleFailure();
       }
     },
   });
@@ -301,20 +524,21 @@ async function connectWebRtcViewer(liveData) {
   connectedLiveSessionId = liveData.session?.session_id || null;
   webrtcFallbackTimer = setTimeout(() => {
     if (!liveHlsActive && window.edgeStream.webrtc === client && client.pc?.connectionState !== "connected") {
-      connectLiveHlsFallback(liveData);
+      handleFailure();
     }
   }, 8000);
   try {
     await client.start();
   } catch (_) {
-    connectLiveHlsFallback(liveData);
+    handleFailure();
   }
 }
 
 async function initLivePlayer() {
+  failedLiveSessionId = null;
   configureLiveUi();
-  errorOverlay.style.display = "none";
-  showSpinner("Checking live broadcast status…");
+  errorOverlay.hidden = true;
+  showSpinner("Checking live stream...");
 
   if (livePollInterval) clearInterval(livePollInterval);
 
@@ -322,77 +546,87 @@ async function initLivePlayer() {
   try {
     state = await fetchLiveState();
   } catch (_) {
-    showStateOverlay("Could not reach the server to check live broadcast status.", true);
+    setHealthChip("issue", "Offline");
+    showStateOverlay("Could not reach the server to check live broadcast status.");
     return;
   }
 
   if (state.active && state.session) {
     applyLiveMetadata(state.session);
     if (state.status === "live") {
-      await connectWebRtcViewer(state);
+      if (shouldUseHttpsForPublicLive() &&
+          (Hls.isSupported() || videoEl.canPlayType("application/vnd.apple.mpegurl"))) {
+        connectLiveHlsFallback(state, { allowWebRtcFallback: true });
+      } else {
+        await connectWebRtcViewer(state, { allowHlsFallback: true });
+      }
     } else if (state.status === "starting") {
-      showSpinner("Broadcast is starting — waiting for broadcaster camera…");
-      statBuffer.textContent = "State: Starting";
+      showSpinner("Waiting for broadcaster camera...");
+      setHealthChip("watch", "Starting");
     }
   } else if (state.status === "ended") {
     applyLiveMetadata(state.session);
-    headerLivePill.style.display = "none";
-    statBuffer.textContent = "State: Ended";
-    showStateOverlay("This live broadcast has ended.", false);
+    headerLivePill.hidden = true;
+    setHealthChip("idle", "Ended");
+    showStateOverlay("This live broadcast has ended.");
     return;
   } else if (state.status === "failed") {
     applyLiveMetadata(state.session);
-    headerLivePill.style.display = "none";
-    statBuffer.textContent = "State: Failed";
-    showStateOverlay(state.session?.error_msg || "This live broadcast failed to start.", true);
+    headerLivePill.hidden = true;
+    setHealthChip("issue", "Failed");
+    showStateOverlay(state.session?.error_msg || "This live broadcast failed to start.");
     return;
   } else {
-    headerLivePill.style.display = "none";
+    headerLivePill.hidden = true;
     titleEl.textContent = "No Live Broadcast";
-    statBuffer.textContent = "State: Offline";
-    showStateOverlay("No live broadcast is currently active.", false);
+    setHealthChip("idle", "Offline");
+    showStateOverlay("No live broadcast is active right now.");
     if (liveSessionQ) return;
   }
 
-  // Keep viewer synchronized with broadcaster start/end/disconnect states.
   livePollInterval = setInterval(async () => {
     try {
       const latest = await fetchLiveState();
       if (latest.active && latest.session) {
         applyLiveMetadata(latest.session);
-        headerLivePill.style.display = "inline-flex";
+        headerLivePill.hidden = false;
+        const sid = latest.session.session_id;
         if (
           latest.status === "live" &&
-          ((!window.edgeStream.webrtc && !liveHlsActive) || connectedLiveSessionId !== latest.session.session_id)
+          failedLiveSessionId !== sid &&
+          ((!window.edgeStream.webrtc && !liveHlsActive) || connectedLiveSessionId !== sid)
         ) {
-          await connectWebRtcViewer(latest);
-        } else if (latest.status === "starting" && !window.edgeStream.webrtc) {
-          errorOverlay.style.display = "none";
-          showSpinner("Broadcast is starting — waiting for broadcaster camera…");
-          statBuffer.textContent = "State: Starting";
+          if (shouldUseHttpsForPublicLive() &&
+              (Hls.isSupported() || videoEl.canPlayType("application/vnd.apple.mpegurl"))) {
+            connectLiveHlsFallback(latest, { allowWebRtcFallback: true });
+          } else {
+            await connectWebRtcViewer(latest, { allowHlsFallback: true });
+          }
+        } else if (latest.status === "starting" && !window.edgeStream.webrtc && !liveHlsActive) {
+          errorOverlay.hidden = true;
+          showSpinner("Waiting for broadcaster camera...");
+          setHealthChip("watch", "Starting");
         }
       } else {
         teardownWebRtc();
-        headerLivePill.style.display = "none";
+        headerLivePill.hidden = true;
         if (latest.status === "failed") {
           clearInterval(livePollInterval);
           livePollInterval = null;
-          statBuffer.textContent = "State: Failed";
-          showStateOverlay(latest.session?.error_msg || "Live broadcast failed.", true);
+          setHealthChip("issue", "Failed");
+          showStateOverlay(latest.session?.error_msg || "Live broadcast failed.");
         } else if (latest.status === "ended") {
           clearInterval(livePollInterval);
           livePollInterval = null;
-          statBuffer.textContent = "State: Ended";
-          showStateOverlay("This live broadcast has ended.", false);
+          setHealthChip("idle", "Ended");
+          showStateOverlay("This live broadcast has ended.");
         }
       }
-    } catch (_) {
-      // Poll silently; WebRTC connection stays active unless signaling/media fails.
-    }
+    } catch (_) {}
   }, 3000);
 }
 
-// ── VOD HLS mode (existing behavior preserved) ────────────────────────────────
+// ── VOD HLS mode ─────────────────────────────────────────────────────────────
 async function loadVideoMeta() {
   try {
     const res = await fetch(`${activeBaseUrl}/videos/${encodeURIComponent(videoId)}`, {
@@ -401,11 +635,12 @@ async function loadVideoMeta() {
     });
     if (res.ok) {
       const meta = await res.json();
-      document.title = `${meta.title} — EdgeStream AI`;
+      window.edgeStream.videoTitle = meta.title || "Video";
+      document.title = `${meta.title} - EdgeStream`;
       titleEl.textContent = meta.title;
       if (meta.description) {
         descEl.textContent = meta.description;
-        descCard.style.display = "block";
+        descEl.hidden = false;
       }
       return;
     }
@@ -414,25 +649,27 @@ async function loadVideoMeta() {
 }
 
 async function initVodPlayer() {
-  errorOverlay.style.display = "none";
-  replayOverlay.style.display = "none";
-  showSpinner("Loading video…");
+  errorOverlay.hidden = true;
+  replayOverlay.hidden = true;
+  showSpinner("Loading video...");
+  setHealthChip("idle", "Loading");
 
   if (window.edgeStream.hls) {
     window.edgeStream.hls.destroy();
     window.edgeStream.hls = null;
   }
 
-  statCache.textContent = "Source: Edge/Origin";
+  statCache.textContent = "Edge / Origin";
   const hlsUrl = `${activeBaseUrl}/hls/${encodeURIComponent(videoId)}/master.m3u8`;
 
   if (!Hls.isSupported()) {
     if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
       videoEl.src = hlsUrl;
       hideSpinner();
+      setHealthChip("good", "Ready");
       return;
     }
-    showStateOverlay("Your browser does not support HLS playback.", true);
+    showStateOverlay("Your browser does not support video streaming here.");
     return;
   }
 
@@ -445,51 +682,69 @@ async function initVodPlayer() {
   });
 
   window.edgeStream.hls = hls;
-
   hls.loadSource(hlsUrl);
   hls.attachMedia(videoEl);
 
   hls.on(Hls.Events.MANIFEST_PARSED, () => {
     hideSpinner();
+    setHealthChip("good", "Ready");
     const levels = hls.levels;
-    qualitySelect.innerHTML = '<option value="-1">Auto (ABR)</option>';
+    qualitySelect.innerHTML = '<option value="-1">Auto quality</option>';
 
     levels.forEach((level, idx) => {
       const label = level.name || (level.height ? `${level.height}p` : `${Math.round(level.bitrate / 1000)} kbps`);
-      const opt   = document.createElement("option");
-      opt.value   = idx;
+      const opt = document.createElement("option");
+      opt.value = idx;
       opt.textContent = label;
       qualitySelect.appendChild(opt);
     });
   });
 
-  hls.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
+  hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
     const level = hls.levels[data.level];
     if (level) {
       const qLabel = level.name || (level.height ? `${level.height}p` : `Level ${data.level}`);
-      statQuality.textContent = `Quality: ${qLabel}`;
-      statBitrate.textContent = `Bitrate: ${Math.round(level.bitrate / 1000)} kbps`;
+      window.edgeStream.currentResolution = qLabel;
+      statQuality.textContent = hls.autoLevelEnabled ? `Auto (${qLabel})` : qLabel;
     }
   });
 
-  hls.on(Hls.Events.FRAG_LOADED, (event, data) => {
-    const stats = data.frag.stats;
+  hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+    const stats = data.frag?.stats;
     if (stats && stats.loaded && stats.tload > stats.tfirst) {
       const durationMs = stats.tload - stats.tfirst;
-      const bytes      = stats.loaded;
+      const bytes = stats.loaded;
       window.edgeStream.lastFragDuration = durationMs;
-      window.edgeStream.lastFragSpeed    = (bytes * 8) / durationMs;
+      window.edgeStream.lastFragSpeed = (bytes * 8) / durationMs;
     }
+
+    try {
+      const xhr = data.networkDetails;
+      if (xhr && typeof xhr.getResponseHeader === "function") {
+        const cacheHdr = (xhr.getResponseHeader("X-Cache-Status") || "").trim().toUpperCase();
+        if (cacheHdr) {
+          window.edgeStream.lastCacheStatus = cacheHdr;
+          if (cacheHdr === "HIT") {
+            window.edgeStream.pendingCacheHits += 1;
+            statCache.textContent = "Edge Cache (Fast)";
+          } else if (cacheHdr === "MISS" || cacheHdr === "EXPIRED") {
+            window.edgeStream.pendingCacheMisses += 1;
+            statCache.textContent = "Origin (Caching)";
+          }
+        }
+      }
+    } catch (_) {}
   });
 
-  hls.on(Hls.Events.ERROR, (event, data) => {
+  hls.on(Hls.Events.ERROR, (_event, data) => {
     if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
         data.details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL) {
-      showSpinner();
+      showSpinner("Buffering...");
+      setHealthChip("issue", "Buffering");
     }
     if (data.fatal) {
-      console.error("Fatal hls.js error:", data.type, data.details);
-      showStateOverlay(`Playback error (${data.details}).`, true);
+      setHealthChip("issue", "Playback error");
+      showStateOverlay("Playback error. Please try again.");
     }
   });
 
@@ -500,48 +755,117 @@ async function initVodPlayer() {
     let bufferAhead = 0;
     for (let i = 0; i < videoEl.buffered.length; i++) {
       if (videoEl.buffered.start(i) <= videoEl.currentTime &&
-          videoEl.currentTime  <= videoEl.buffered.end(i)) {
+          videoEl.currentTime <= videoEl.buffered.end(i)) {
         bufferAhead = videoEl.buffered.end(i) - videoEl.currentTime;
         break;
       }
     }
 
-    statBuffer.textContent = `Buffer: ${bufferAhead.toFixed(1)}s`;
+    statBuffer.textContent = `${bufferAhead.toFixed(1)}s ahead`;
 
-    const bw = hls.bandwidthEstimate;
-    if (bw) statBitrate.textContent = `Bitrate: ${Math.round(bw / 1000)} kbps`;
+    const speedKbps = window.edgeStream.lastFragSpeed || (hls.bandwidthEstimate ? hls.bandwidthEstimate / 1000 : 0);
+    statBitrate.textContent = formatMbps(speedKbps);
+
+    // Update quality step-down option visibility
+    const activeIdx = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel;
+    btnStepDown.hidden = !(hls.levels && hls.levels.length > 1 && activeIdx > 0);
   }, 1000);
 }
 
-// ── Video element events ──────────────────────────────────────────────────────
+// ── Video element events ─────────────────────────────────────────────────────
+videoEl.addEventListener("click", () => btnPlay.click());
+videoEl.addEventListener("dblclick", () => btnFullscreen.click());
+
+videoEl.addEventListener("loadeddata", () => {
+  if (mode === "live") {
+    if (liveFrameTimer) {
+      clearTimeout(liveFrameTimer);
+      liveFrameTimer = null;
+    }
+    hideSpinner();
+    autoplayOverlay.hidden = true;
+    setHealthChip("good", "Smooth");
+  }
+});
+
 videoEl.addEventListener("play", () => {
-  replayOverlay.style.display = "none";
+  replayOverlay.hidden = true;
+  autoplayOverlay.hidden = true;
   updatePlayButton();
 });
 videoEl.addEventListener("pause", updatePlayButton);
 videoEl.addEventListener("playing", () => {
+  if (liveFrameTimer) {
+    clearTimeout(liveFrameTimer);
+    liveFrameTimer = null;
+  }
   hideSpinner();
-  replayOverlay.style.display = "none";
+  replayOverlay.hidden = true;
+  autoplayOverlay.hidden = true;
+  setHealthChip("good", "Smooth");
   updatePlayButton();
 });
 videoEl.addEventListener("waiting", () => {
-  if (mode === "vod") showSpinner();
+  if (mode === "vod") {
+    showSpinner("Buffering...");
+    setHealthChip("watch", "Buffering");
+  }
 });
 videoEl.addEventListener("ended", () => {
   hideSpinner();
   if (mode === "vod" && !videoEl.loop) {
-    replayOverlay.style.display = "flex";
+    replayOverlay.hidden = false;
   }
   updatePlayButton();
 });
 videoEl.addEventListener("timeupdate", updateTimeDisplay);
+videoEl.addEventListener("progress", updateTimeDisplay);
 videoEl.addEventListener("loadedmetadata", updateTimeDisplay);
 videoEl.addEventListener("volumechange", () => {
   volumeSlider.value = videoEl.muted ? 0 : videoEl.volume;
   updateMuteButton();
+  if (!videoEl.muted && videoEl.volume > 0 && unmuteBanner) {
+    unmuteBanner.hidden = true;
+  }
 });
 
-// ── Button & Control handlers ─────────────────────────────────────────────────
+if (overlayPlayBtn) {
+  overlayPlayBtn.addEventListener("click", async () => {
+    autoplayOverlay.hidden = true;
+    try {
+      await videoEl.play();
+    } catch (_) {
+      videoEl.muted = true;
+      updateMuteButton();
+      videoEl.play().catch(() => {});
+    }
+  });
+}
+
+if (unmuteBanner) {
+  unmuteBanner.addEventListener("click", () => {
+    videoEl.muted = false;
+    if (videoEl.volume === 0) videoEl.volume = 0.7;
+    updateMuteButton();
+    unmuteBanner.hidden = true;
+  });
+}
+
+// ── Seek & Control Handlers ──────────────────────────────────────────────────
+seekSlider.addEventListener("input", () => {
+  isSeeking = true;
+  const val = parseFloat(seekSlider.value);
+  const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+  timeDisplay.textContent = `${formatTime(val)} / ${formatTime(dur)}`;
+});
+
+seekSlider.addEventListener("change", () => {
+  if (mode === "vod") {
+    videoEl.currentTime = parseFloat(seekSlider.value);
+  }
+  isSeeking = false;
+});
+
 btnPlay.addEventListener("click", () => {
   if (mode === "vod" && videoEl.ended) {
     replayVideo();
@@ -611,8 +935,10 @@ btnFullscreen.addEventListener("click", async () => {
   try {
     if (document.fullscreenElement) {
       await document.exitFullscreen();
-    } else {
+    } else if (playerContainer.requestFullscreen) {
       await playerContainer.requestFullscreen();
+    } else if (typeof videoEl.webkitEnterFullscreen === "function") {
+      videoEl.webkitEnterFullscreen();
     }
   } catch (_) {}
 });
@@ -620,7 +946,7 @@ btnFullscreen.addEventListener("click", async () => {
 document.addEventListener("fullscreenchange", () => {
   const isFs = Boolean(document.fullscreenElement);
   btnFullscreen.classList.toggle("active", isFs);
-  btnFullscreen.textContent = isFs ? "Exit Fullscreen" : "Fullscreen";
+  btnFullscreen.textContent = isFs ? "Exit fullscreen" : "Fullscreen";
 });
 
 qualitySelect.addEventListener("change", () => {
@@ -628,7 +954,10 @@ qualitySelect.addEventListener("change", () => {
   if (!hls) return;
   const val = parseInt(qualitySelect.value, 10);
   hls.currentLevel = val;
-  statQuality.textContent = val === -1 ? "Quality: Auto" : `Quality: ${qualitySelect.options[qualitySelect.selectedIndex]?.textContent || val}`;
+  statQuality.textContent =
+    val === -1
+      ? "Auto quality"
+      : (qualitySelect.options[qualitySelect.selectedIndex]?.textContent || `Level ${val}`);
 });
 
 speedSelect.addEventListener("change", () => {
@@ -638,9 +967,10 @@ speedSelect.addEventListener("change", () => {
 
 // Keyboard shortcuts
 document.addEventListener("keydown", (e) => {
-  if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+  const tag = document.activeElement?.tagName;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
   const key = e.key.toLowerCase();
-  if (key === " " || key === "k") {
+  if ((key === " " && !["BUTTON", "A"].includes(tag)) || key === "k") {
     e.preventDefault();
     btnPlay.click();
   } else if (key === "r" && mode === "vod") {
@@ -669,6 +999,14 @@ window.addEventListener("pagehide", () => {
     window.edgeStream.webrtc = null;
   }
 });
+
+// Preserve optional ?server= on Back to library links
+const qsServerRaw = (params.get("server") || "").trim();
+if (qsServerRaw && activeBaseUrl !== window.location.origin) {
+  document.querySelectorAll('a[href="index.html"]').forEach((a) => {
+    a.href = `index.html?server=${encodeURIComponent(activeBaseUrl)}`;
+  });
+}
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 if (mode === "live") {

@@ -4,7 +4,6 @@
 .env.*
 *.md
 *.log
-0.26.0
 ai-monitoring-server/
 edge-server/
 experiments/
@@ -13,7 +12,6 @@ viewer-frontend/
 origin-server/.venv/
 origin-server/.env
 origin-server/.env.*
-origin-server/0.26.0
 origin-server/app/
 origin-server/origin.db
 origin-server/processed/

@@ -56,6 +56,29 @@
     return servers;
   }
 
+  function preferH264ForPublishing(transceiver) {
+    const codecs = global.RTCRtpSender?.getCapabilities?.("video")?.codecs || [];
+    if (!codecs.length || typeof transceiver.setCodecPreferences !== "function") return;
+
+    // MediaMTX fMP4 HLS muxer supports H.264, VP9, and AV1 (not VP8).
+    // Prioritize Constrained Baseline H.264 first for broad decode compatibility,
+    // then remaining H.264, then VP9/AV1, keeping VP8 last.
+    const scoreCodec = (codec) => {
+      const mime = (codec.mimeType || "").toLowerCase();
+      if (mime === "video/h264") {
+        const fmtp = (codec.sdpFmtpLine || "").toLowerCase();
+        return fmtp.includes("42e0") || fmtp.includes("4200") ? 0 : 1;
+      }
+      if (mime === "video/vp9") return 2;
+      if (mime === "video/av1") return 3;
+      if (mime === "video/vp8") return 4;
+      return 5;
+    };
+
+    const ordered = [...codecs].sort((a, b) => scoreCodec(a) - scoreCodec(b));
+    transceiver.setCodecPreferences(ordered);
+  }
+
   function mergeIceServers(primaryList, secondaryList) {
     const merged = [];
     const seen = new Set();
@@ -216,20 +239,35 @@
           throw new Error("Local camera/microphone stream is required to publish.");
         }
         for (const track of this.localStream.getTracks()) {
-          pc.addTransceiver(track, {
+          const transceiver = pc.addTransceiver(track, {
             direction: "sendonly",
             streams: [this.localStream],
           });
+          if (track.kind === "video") {
+            try {
+              preferH264ForPublishing(transceiver);
+            } catch (err) {
+              console.warn("Could not prioritize H.264 for the live publisher:", err);
+            }
+          }
         }
       } else {
         this.remoteStream = new MediaStream();
         pc.addTransceiver("video", { direction: "recvonly" });
         pc.addTransceiver("audio", { direction: "recvonly" });
         pc.ontrack = (event) => {
+          if (event.track) {
+            const exists = this.remoteStream.getTracks().some((t) => t.id === event.track.id);
+            if (!exists) {
+              this.remoteStream.addTrack(event.track);
+            }
+          }
           if (event.streams && event.streams[0]) {
-            this.remoteStream = event.streams[0];
-          } else if (event.track) {
-            this.remoteStream.addTrack(event.track);
+            for (const track of event.streams[0].getTracks()) {
+              if (!this.remoteStream.getTracks().some((t) => t.id === track.id)) {
+                this.remoteStream.addTrack(track);
+              }
+            }
           }
           if (this.videoEl && this.videoEl.srcObject !== this.remoteStream) {
             this.videoEl.srcObject = this.remoteStream;

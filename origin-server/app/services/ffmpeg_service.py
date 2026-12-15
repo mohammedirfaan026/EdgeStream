@@ -16,10 +16,89 @@ import json
 import os
 import subprocess
 import shutil
+import threading
 from pathlib import Path
 
-from app.config import FFMPEG_BIN, FFPROBE_BIN, SEGMENT_DURATION, RESOLUTIONS, PROCESSED_DIR
+from app.config import FFMPEG_BIN, FFPROBE_BIN, SEGMENT_DURATION, RESOLUTIONS, PROCESSED_DIR, UPLOAD_DIR
 from app.database import get_connection
+
+_THUMB_LOCKS_GUARD = threading.Lock()
+_THUMB_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _resolve_ffmpeg_bin() -> str:
+    """Resolve FFmpeg binary path, checking standard Windows fallback location."""
+    if FFMPEG_BIN != "ffmpeg" or shutil.which(FFMPEG_BIN):
+        return FFMPEG_BIN
+    win_default = Path(r"C:\ffmpeg\bin\ffmpeg.exe")
+    if win_default.is_file():
+        return str(win_default)
+    return FFMPEG_BIN
+
+
+def generate_thumbnail(source_path: Path, dest_path: Path) -> bool:
+    """
+    Extract the first video frame as a 640px-wide JPEG thumbnail.
+    Returns True if a non-empty image file was written, False otherwise.
+    """
+    if not source_path.is_file():
+        return False
+
+    tmp_path = dest_path.with_name(f".{dest_path.stem}.tmp{dest_path.suffix}")
+    cmd = [
+        _resolve_ffmpeg_bin(),
+        "-y",
+        "-i", str(source_path),
+        "-frames:v", "1",
+        "-vf", "scale=640:-2",
+        "-q:v", "3",
+        str(tmp_path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+            os.replace(tmp_path, dest_path)
+            return True
+    except Exception:
+        pass
+    tmp_path.unlink(missing_ok=True)
+    return False
+
+
+def ensure_video_thumbnail(video_id: str) -> Path | None:
+    """
+    Return the path to processed/{video_id}/thumbnail.jpg, lazily extracting the
+    first frame from the upload or initial HLS segment for older videos.
+    """
+    if not video_id or ".." in video_id or "/" in video_id or "\\" in video_id:
+        return None
+    hls_dir = (PROCESSED_DIR / video_id).resolve()
+    if hls_dir.parent != PROCESSED_DIR.resolve() or not hls_dir.is_dir():
+        return None
+
+    thumb_path = hls_dir / "thumbnail.jpg"
+    if thumb_path.is_file() and thumb_path.stat().st_size > 0:
+        return thumb_path
+
+    with _THUMB_LOCKS_GUARD:
+        lock = _THUMB_LOCKS.setdefault(video_id, threading.Lock())
+
+    with lock:
+        if thumb_path.is_file() and thumb_path.stat().st_size > 0:
+            return thumb_path
+
+        candidates: list[Path] = []
+        if UPLOAD_DIR.is_dir():
+            candidates.extend(sorted(UPLOAD_DIR.glob(f"{video_id}.*")))
+        for res in ("480p", "360p", "720p"):
+            candidates.append(hls_dir / f"seg_00000_{res}.ts")
+        candidates.extend(sorted(hls_dir.glob("seg_00000_*.ts")))
+
+        for src in candidates:
+            if src.is_file() and generate_thumbnail(src, thumb_path):
+                return thumb_path
+
+    return None
 
 
 # ─── Public API ────────────────────────────────────────────────────────────────
@@ -74,6 +153,10 @@ def _run_ffmpeg_blocking(video_id: str, job_id: str, source_path: Path) -> None:
 
         _write_master_playlist(work_dir / "master.m3u8", completed_variants)
         _validate_master_playlist(work_dir)
+        try:
+            generate_thumbnail(source_path, work_dir / "thumbnail.jpg")
+        except Exception:
+            pass
         os.replace(work_dir, out_dir)
 
         _update_video_status(
