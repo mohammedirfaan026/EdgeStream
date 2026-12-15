@@ -423,8 +423,10 @@
         <p class="subtitle">Origin Server — Admin Interface</p>
       </div>
       <nav class="nav-actions">
-        <a href="/static/viewer/index.html" class="btn btn-secondary btn-sm">Open Viewer</a>
-        <a href="/api/docs" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">API Docs</a>
+        <input type="url" id="server-url-input" aria-label="Server URL" placeholder="https://desktop-j1e0ufj.tail31b880.ts.net" style="width:240px;margin:0;padding:0.35rem 0.6rem;font-size:0.78rem" />
+        <button type="button" id="save-server-btn" class="btn btn-secondary btn-sm">Connect</button>
+        <a id="open-viewer-link" href="/static/viewer/index.html" class="btn btn-secondary btn-sm">Open Viewer</a>
+        <a id="api-docs-link" href="/api/docs" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">API Docs</a>
       </nav>
     </div>
   </header>
@@ -439,7 +441,7 @@
         </div>
         <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
           <span id="live-ice-badge" class="res-pill" style="display:none">ICE: —</span>
-          <a href="/static/viewer/player.html?mode=live" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Live Viewer</a>
+          <a id="open-live-viewer-link" href="/static/viewer/player.html?mode=live" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Open Live Viewer</a>
         </div>
       </div>
 
@@ -564,9 +566,59 @@
 
   <script src="/live/webrtc-client.js"></script>
   <script>
-    const ORIGIN = window.location.origin;
+    const DEFAULT_EDGE_URL = "https://desktop-j1e0ufj.tail31b880.ts.net";
+    const SERVER_STORAGE_KEY = "edgestream_server_url";
+
+    function normalizeServerUrl(raw) {
+      return (raw || "").trim().replace(/\/+$/, "");
+    }
+
+    function resolveInitialOrigin() {
+      const qsServer = normalizeServerUrl(new URLSearchParams(window.location.search).get("server"));
+      if (qsServer) {
+        localStorage.setItem(SERVER_STORAGE_KEY, qsServer);
+        return qsServer;
+      }
+      const saved = normalizeServerUrl(localStorage.getItem(SERVER_STORAGE_KEY));
+      if (saved) return saved;
+      if (window.location.hostname.endsWith(".vercel.app")) {
+        return DEFAULT_EDGE_URL;
+      }
+      return window.location.origin;
+    }
+
+    let ORIGIN = resolveInitialOrigin();
     const MAX_MB = 500;
     const ALLOWED_EXTS = [".mp4", ".mkv", ".mov", ".avi"];
+
+    const serverUrlInput = document.getElementById("server-url-input");
+    const saveServerBtn  = document.getElementById("save-server-btn");
+    const openViewerLink = document.getElementById("open-viewer-link");
+    const apiDocsLink    = document.getElementById("api-docs-link");
+    const openLiveLink   = document.getElementById("open-live-viewer-link");
+
+    function syncServerLinks() {
+      serverUrlInput.value = ORIGIN;
+      openViewerLink.href = `${ORIGIN}/static/viewer/index.html`;
+      apiDocsLink.href = `${ORIGIN}/api/docs`;
+      openLiveLink.href = `${ORIGIN}/static/viewer/player.html?mode=live`;
+    }
+    syncServerLinks();
+
+    saveServerBtn.addEventListener("click", () => {
+      const next = normalizeServerUrl(serverUrlInput.value);
+      if (!next) {
+        localStorage.removeItem(SERVER_STORAGE_KEY);
+        ORIGIN = window.location.hostname.endsWith(".vercel.app") ? DEFAULT_EDGE_URL : window.location.origin;
+      } else {
+        localStorage.setItem(SERVER_STORAGE_KEY, next);
+        ORIGIN = next;
+      }
+      lastSnapshot = "";
+      syncServerLinks();
+      loadVideoList(true);
+      refreshAdminLiveStatus();
+    });
 
     const form         = document.getElementById("upload-form");
     const submitBtn    = document.getElementById("submit-btn");
@@ -811,7 +863,7 @@
             </div>
             <div class="video-actions">
               ${v.status === "ready"
-                ? `<a class="btn btn-secondary btn-sm" href="/static/viewer/player.html?id=${encodeURIComponent(v.video_id)}">Watch</a>`
+                ? `<a class="btn btn-secondary btn-sm" href="${ORIGIN}/static/viewer/player.html?id=${encodeURIComponent(v.video_id)}">Watch</a>`
                 : ""}
               <button type="button"
                 class="btn btn-danger btn-sm delete-btn"
@@ -1107,7 +1159,7 @@
         }
 
         const client = new window.EdgeStreamWebRtcClient({
-          url: startData.whip_url,
+          url: new URL(startData.whip_url, ORIGIN).toString(),
           direction: "publish",
           token: startData.publish_token,
           iceServers: startData.ice_servers || [],

@@ -1,0 +1,20 @@
+{
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/origin-server/static/admin.html"
+    },
+    {
+      "source": "/live/webrtc-client.js",
+      "destination": "/origin-server/static/viewer/js/webrtc_client.js"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache" }
+      ]
+    }
+  ]
+}
