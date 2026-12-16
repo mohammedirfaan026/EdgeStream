@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app import config, database
@@ -297,6 +298,101 @@ class LiveApiIntegrationTests(unittest.TestCase):
         # New broadcast can now start cleanly
         r_next = self.client.post("/admin/live/start", json={"title": "Next Broadcast"})
         self.assertEqual(r_next.status_code, 201)
+
+    def test_mediamtx_auth_accepts_null_fields(self):
+        r_start = self.client.post("/admin/live/start", json={"title": "Null Fields"})
+        self.assertEqual(r_start.status_code, 201)
+        data = r_start.json()
+
+        r_pub = self.client.post(
+            "/internal/mediamtx/auth",
+            json={
+                "ip": "100.122.251.117",
+                "user": None,
+                "password": None,
+                "token": data["publish_token"],
+                "path": data["stream_path"],
+                "protocol": "webrtc",
+                "id": None,
+                "action": "publish",
+                "query": None,
+            },
+        )
+        self.assertEqual(r_pub.status_code, 200)
+
+        r_read = self.client.post(
+            "/internal/mediamtx/auth",
+            json={
+                "ip": "100.122.251.117",
+                "user": None,
+                "password": None,
+                "token": None,
+                "path": data["stream_path"],
+                "protocol": "webrtc",
+                "id": None,
+                "action": "read",
+                "query": None,
+            },
+        )
+        self.assertEqual(r_read.status_code, 200)
+
+    def test_client_config_and_webrtc_fallback_proxy(self):
+        old_edge_url = config.EDGE_URL
+        old_mtx_url = config.MEDIAMTX_API_URL
+        try:
+            config.EDGE_URL = "https://edge.example.ts.net"
+            cfg_res = self.client.get("/config/client")
+            self.assertEqual(cfg_res.status_code, 200)
+            self.assertEqual(cfg_res.json()["edge_url"], "https://edge.example.ts.net")
+
+            captured = {}
+
+            class FakeAsyncClient:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return False
+
+                async def request(self, method, url, headers=None, content=b""):
+                    captured["method"] = method
+                    captured["url"] = url
+                    captured["headers"] = headers or {}
+                    captured["content"] = content
+                    return httpx.Response(
+                        status_code=201,
+                        headers={
+                            "Content-Type": "application/sdp",
+                            "Location": "/live-12345678/whip/sess-1",
+                            "ETag": '"etag-1"',
+                        },
+                        content=b"v=0\r\n",
+                    )
+
+            with patch("app.routes.live.httpx.AsyncClient", FakeAsyncClient):
+                r_whip = self.client.post(
+                    "/webrtc/live-12345678/whip",
+                    headers={"Authorization": "Bearer secret", "Content-Type": "application/sdp"},
+                    content=b"offer-sdp",
+                )
+
+            self.assertEqual(r_whip.status_code, 201)
+            self.assertEqual(captured["method"], "POST")
+            self.assertEqual(captured["url"], "https://edge.example.ts.net/webrtc/live-12345678/whip")
+            self.assertEqual(r_whip.headers.get("location"), "/webrtc/live-12345678/whip/sess-1")
+            self.assertEqual(r_whip.text, "v=0\r\n")
+
+            # Unconfigured remote edge returns 502 rather than 404
+            config.EDGE_URL = ""
+            config.MEDIAMTX_API_URL = "http://100.64.0.10:9997"
+            r_unconfigured = self.client.post("/webrtc/live-12345678/whip", content=b"offer")
+            self.assertEqual(r_unconfigured.status_code, 502)
+        finally:
+            config.EDGE_URL = old_edge_url
+            config.MEDIAMTX_API_URL = old_mtx_url
 
 
 if __name__ == "__main__":

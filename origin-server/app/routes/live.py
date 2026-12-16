@@ -17,9 +17,11 @@ Endpoints:
     POST /internal/mediamtx/hook       — Optional MediaMTX ready/not_ready hook
 """
 from typing import Optional
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Body, Header, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+import httpx
+from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app import config
 from app.models.schemas import (
@@ -123,10 +125,123 @@ def get_client_config():
         content={
             "webrtc_signaling_prefix": config.WEBRTC_SIGNALING_PREFIX,
             "ai_server_url": config.AI_SERVER_URL,
+            "edge_url": config.EDGE_URL,
             "stun_urls": config.STUN_URLS,
         },
         headers=NO_CACHE_HEADERS,
     )
+
+
+_PROXY_REQ_HEADERS = (
+    "authorization",
+    "content-type",
+    "if-match",
+    "accept",
+    "range",
+    "origin",
+    "access-control-request-method",
+    "access-control-request-headers",
+)
+_PROXY_RESP_HEADERS = (
+    "content-type",
+    "etag",
+    "link",
+    "accept-ranges",
+    "content-range",
+)
+
+
+def _resolve_edge_proxy_base(prefix: str) -> Optional[str]:
+    """Return upstream base URL for /webrtc or /live-hls fallback proxying."""
+    if config.EDGE_URL:
+        return f"{config.EDGE_URL.rstrip('/')}/{prefix}"
+    parsed = urlparse(config.MEDIAMTX_API_URL)
+    if parsed.hostname in {"127.0.0.1", "localhost"}:
+        port = 8889 if prefix == "webrtc" else 8888
+        return f"http://{parsed.hostname}:{port}"
+    return None
+
+
+def _rewrite_proxy_location(location: str, prefix: str) -> str:
+    """Keep WHIP/WHEP Location headers relative to the proxy prefix."""
+    edge_base = config.EDGE_URL.rstrip("/")
+    prefix_slash = f"/{prefix}/"
+    if edge_base and location.startswith(f"{edge_base}{prefix_slash}"):
+        return location[len(edge_base):]
+    if location.startswith("/") and not location.startswith(prefix_slash):
+        return f"/{prefix}{location}"
+    return location
+
+
+async def _proxy_edge_request(request: Request, prefix: str, subpath: str) -> Response:
+    """Forward WebRTC signaling or live HLS requests to the configured Edge/MediaMTX."""
+    base = _resolve_edge_proxy_base(prefix)
+    if not base:
+        return JSONResponse(
+            content={"detail": "Edge media server URL is not configured."},
+            status_code=502,
+            headers=NO_CACHE_HEADERS,
+        )
+
+    clean_sub = subpath.lstrip("/")
+    target_url = f"{base}/{clean_sub}" if clean_sub else base
+    if request.url.query:
+        target_url = f"{target_url}?{request.url.query}"
+
+    fwd_headers = {
+        k: v for k, v in request.headers.items() if k.lower() in _PROXY_REQ_HEADERS
+    }
+    body = await request.body()
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            upstream = await client.request(
+                method=request.method,
+                url=target_url,
+                headers=fwd_headers,
+                content=body,
+            )
+    except httpx.HTTPError:
+        return JSONResponse(
+            content={"detail": "Edge media server is unreachable."},
+            status_code=502,
+            headers=NO_CACHE_HEADERS,
+        )
+
+    resp_headers = dict(NO_CACHE_HEADERS)
+    for name in _PROXY_RESP_HEADERS:
+        val = upstream.headers.get(name)
+        if val is not None:
+            resp_headers[name] = val
+    location = upstream.headers.get("location")
+    if location:
+        resp_headers["location"] = _rewrite_proxy_location(location, prefix)
+
+    return Response(
+        content=upstream.content,
+        status_code=upstream.status_code,
+        headers=resp_headers,
+    )
+
+
+@router.api_route(
+    "/webrtc/{subpath:path}",
+    methods=["OPTIONS", "GET", "HEAD", "POST", "PATCH", "DELETE"],
+    include_in_schema=False,
+)
+async def proxy_webrtc_signaling(subpath: str, request: Request):
+    """Fallback proxy so WHIP/WHEP works even when opened on Origin directly."""
+    return await _proxy_edge_request(request, "webrtc", subpath)
+
+
+@router.api_route(
+    "/live-hls/{subpath:path}",
+    methods=["OPTIONS", "GET", "HEAD"],
+    include_in_schema=False,
+)
+async def proxy_live_hls(subpath: str, request: Request):
+    """Fallback proxy so live HLS fallback works even when opened on Origin directly."""
+    return await _proxy_edge_request(request, "live-hls", subpath)
 
 
 @router.get("/live/webrtc-client.js", include_in_schema=False)

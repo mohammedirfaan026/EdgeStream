@@ -488,7 +488,7 @@ async function connectWebRtcViewer(liveData, opts = {}) {
   };
 
   const client = new window.EdgeStreamWebRtcClient({
-    url: liveData.whep_url,
+    url: new URL(liveData.whep_url, activeBaseUrl).toString(),
     direction: "read",
     iceServers: liveData.ice_servers || [],
     videoEl,

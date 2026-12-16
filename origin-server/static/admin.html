@@ -573,6 +573,12 @@
       return (raw || "").trim().replace(/\/+$/, "");
     }
 
+    function hasExplicitServerSelection() {
+      const qsServer = normalizeServerUrl(new URLSearchParams(window.location.search).get("server"));
+      if (qsServer) return true;
+      return Boolean(normalizeServerUrl(localStorage.getItem(SERVER_STORAGE_KEY)));
+    }
+
     function resolveInitialOrigin() {
       const qsServer = normalizeServerUrl(new URLSearchParams(window.location.search).get("server"));
       if (qsServer) {
@@ -588,6 +594,7 @@
     }
 
     let ORIGIN = resolveInitialOrigin();
+    let userChangedServer = false;
     const MAX_MB = 500;
     const ALLOWED_EXTS = [".mp4", ".mkv", ".mov", ".avi"];
 
@@ -606,6 +613,7 @@
     syncServerLinks();
 
     saveServerBtn.addEventListener("click", () => {
+      userChangedServer = true;
       const next = normalizeServerUrl(serverUrlInput.value);
       if (!next) {
         localStorage.removeItem(SERVER_STORAGE_KEY);
@@ -1236,7 +1244,33 @@
     window.addEventListener("pagehide", cleanupOnPageLeave);
     window.addEventListener("beforeunload", cleanupOnPageLeave);
 
+    async function autoConnectEdgeServer() {
+      if (hasExplicitServerSelection() || userChangedServer) return;
+      if (window.location.hostname.endsWith(".vercel.app")) return;
+      try {
+        const cfgRes = await fetch(`${ORIGIN}/config/client`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(2000),
+        });
+        if (!cfgRes.ok) return;
+        const cfg = await cfgRes.json();
+        const edgeUrl = normalizeServerUrl(cfg.edge_url);
+        if (!edgeUrl || edgeUrl === ORIGIN) return;
+        const healthRes = await fetch(`${edgeUrl}/edge-health`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(2000),
+        });
+        if (!healthRes.ok || userChangedServer) return;
+        ORIGIN = edgeUrl;
+        lastSnapshot = "";
+        syncServerLinks();
+        loadVideoList(true);
+        refreshAdminLiveStatus();
+      } catch (_) {}
+    }
+
     refreshAdminLiveStatus();
+    autoConnectEdgeServer();
     liveStatusPoll = setInterval(refreshAdminLiveStatus, 3000);
   </script>
 </body>

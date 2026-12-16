@@ -4,7 +4,7 @@ schemas.py — Pydantic models for request validation and response serialisation
 These are the data shapes that travel over the API.
 Pydantic validates incoming data automatically when used as FastAPI parameters.
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional
 
 
@@ -109,15 +109,20 @@ class AdminLiveStatusResponse(BaseModel):
 
 class MediaMtxAuthRequest(BaseModel):
     """Payload sent by MediaMTX authMethod: http."""
-    ip: str = ""
-    user: str = ""
-    password: str = ""
-    token: str = ""
-    path: str = ""
-    protocol: str = ""
-    id: str = ""
-    action: str = ""
-    query: str = ""
+    ip: Optional[str] = ""
+    user: Optional[str] = ""
+    password: Optional[str] = ""
+    token: Optional[str] = ""
+    path: Optional[str] = ""
+    protocol: Optional[str] = ""
+    id: Optional[str] = ""
+    action: Optional[str] = ""
+    query: Optional[str] = ""
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _coerce_none_to_empty(cls, value: object) -> object:
+        return "" if value is None else value
 
 
 class MediaMtxHookRequest(BaseModel):

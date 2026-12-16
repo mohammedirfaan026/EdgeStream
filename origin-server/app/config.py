@@ -29,6 +29,7 @@ ORIGIN_PORT = int(os.getenv("ORIGIN_PORT", "8000"))
 
 # Optional upstream / peer addresses (prefer Tailscale IPs, MagicDNS, or same-origin HTTPS proxy)
 EDGE_IP      = os.getenv("EDGE_IP", "")
+EDGE_URL     = os.getenv("EDGE_URL", "").strip().rstrip("/")
 AI_SERVER_IP = os.getenv("AI_SERVER_IP", "")
 AI_SERVER_URL = os.getenv("AI_SERVER_URL", "")  # e.g. "/ai" or "https://ai.example.ts.net"
 
