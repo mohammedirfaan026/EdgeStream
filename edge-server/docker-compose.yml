@@ -31,8 +31,9 @@ services:
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
     ports:
-      # Private Control API: bind only to loopback or private Tailscale IP
+      # Private Control API & Prometheus metrics: bind only to loopback or private Tailscale IP
       - "${MEDIAMTX_API_BIND:-127.0.0.1}:${MEDIAMTX_API_PORT:-9997}:9997/tcp"
+      - "${MEDIAMTX_API_BIND:-127.0.0.1}:${MEDIAMTX_METRICS_PORT:-9998}:9998/tcp"
       # Public WebRTC media plane: separate from private control-plane bind
       - "${MEDIA_BIND:-0.0.0.0}:${WEBRTC_UDP_PORT:-8189}:8189/tcp"
       - "${MEDIA_BIND:-0.0.0.0}:${WEBRTC_UDP_PORT:-8189}:8189/udp"

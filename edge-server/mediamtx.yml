@@ -8,6 +8,10 @@ logDestinations: [stdout]
 api: yes
 apiAddress: :9997
 
+# ── Private Prometheus Metrics (bound to loopback/Tailscale IP via Compose) ───
+metrics: yes
+metricsAddress: :9998
+
 # Disable unused protocols; WebRTC WHIP/WHEP + live HLS fallback over HTTPS
 rtsp: no
 rtmp: no

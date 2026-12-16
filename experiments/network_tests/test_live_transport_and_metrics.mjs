@@ -254,3 +254,133 @@ test("EdgeStreamWebRtcClient exposes 720p-first ABR tiers with audio bitrate pre
   assert.equal(tiers[0].maxFramerate, 30);
   assert.ok(tiers[0].maxBitrate > tiers[tiers.length - 1].maxBitrate);
 });
+
+test("Per-SSRC telemetry Map isolates streams, computes audio concealment/nacks, and keeps missing stats null", () => {
+  const win = loadScriptInSandbox("viewer-frontend/js/metrics.js", {
+    edgeStream: {
+      mode: "live",
+      sessionId: "sess-ssrc",
+      accumulatedBufferingMs: 0,
+      bufferingStartedAt: null,
+    },
+  });
+
+  const { collectPerSsrcStats } = win.EdgeStreamMetricsHelpers;
+  const ssrcMap = new Map();
+
+  // First snapshot across video SSRC 101 + audio SSRC 202 + relay candidate pair
+  const first = collectPerSsrcStats(
+    [
+      {
+        id: "in-v-101",
+        type: "inbound-rtp",
+        kind: "video",
+        ssrc: 101,
+        timestamp: 1000,
+        bytesReceived: 100_000,
+        packetsReceived: 200,
+        packetsLost: 2,
+        nackCount: 4,
+        packetsDiscarded: 1,
+        framesReceived: 30,
+        framesDecoded: 30,
+        framesRendered: 29,
+        framesDropped: 1,
+        freezeCount: 0,
+        totalFreezesDuration: 0,
+        jitter: 0.01,
+        jitterBufferDelay: 1.2,
+        jitterBufferEmittedCount: 30,
+        jitterBufferTargetDelay: 1.2,
+        frameHeight: 720,
+      },
+      {
+        id: "in-a-202",
+        type: "inbound-rtp",
+        kind: "audio",
+        ssrc: 202,
+        timestamp: 1000,
+        bytesReceived: 20_000,
+        concealedSamples: 100,
+        totalSamplesReceived: 48_000,
+      },
+      { id: "lc-1", type: "local-candidate", candidateType: "relay" },
+      { id: "rc-1", type: "remote-candidate", candidateType: "host" },
+      {
+        id: "cp-1",
+        type: "candidate-pair",
+        nominated: true,
+        state: "succeeded",
+        localCandidateId: "lc-1",
+        remoteCandidateId: "rc-1",
+        currentRoundTripTime: 0.065,
+      },
+    ],
+    ssrcMap
+  );
+
+  assert.equal(first.iceCandidateType, "relay");
+  assert.equal(first.icePath, "TURN Relay");
+  // Missing availableOutgoingBitrate must remain strictly null, never 0
+  assert.equal(first.availableOutgoingBitrateKbps, null);
+  assert.equal(first.bitrateKbps, null);
+
+  // Second snapshot (+2000ms) verifying independent video & audio SSRC deltas
+  const second = collectPerSsrcStats(
+    [
+      {
+        id: "in-v-101",
+        type: "inbound-rtp",
+        kind: "video",
+        ssrc: 101,
+        timestamp: 3000,
+        bytesReceived: 450_000,
+        packetsReceived: 495,
+        packetsLost: 7,
+        nackCount: 11,
+        packetsDiscarded: 3,
+        framesReceived: 90,
+        framesDecoded: 89,
+        framesRendered: 88,
+        framesDropped: 2,
+        freezeCount: 0,
+        totalFreezesDuration: 0,
+        jitter: 0.014,
+        jitterBufferDelay: 5.4,
+        jitterBufferEmittedCount: 90,
+        jitterBufferTargetDelay: 4.8,
+        frameHeight: 720,
+      },
+      {
+        id: "in-a-202",
+        type: "inbound-rtp",
+        kind: "audio",
+        ssrc: 202,
+        timestamp: 3000,
+        bytesReceived: 36_000,
+        concealedSamples: 1060,
+        totalSamplesReceived: 144_000,
+      },
+    ],
+    ssrcMap
+  );
+
+  assert.equal(Math.round(second.bitrateKbps), 1400);
+  assert.equal(Math.round(second.audioBitrateKbps), 64);
+  assert.equal(Number(second.packetLossPct.toFixed(2)), 1.67);
+  assert.equal(second.nackDelta, 7);
+  assert.equal(second.packetsDiscardedDelta, 2);
+  assert.equal(second.framesRenderedDelta, 59);
+  assert.equal(Math.round(second.jitterBufferTargetMs), 60);
+  assert.equal(Number(second.audioConcealmentPct.toFixed(2)), 1.0);
+  // Absent outgoingBitrate stays strictly null
+  assert.equal(second.outgoingBitrateKbps, null);
+
+  // Switch to new SSRC=102 (simulcast/reconnect): isolated baseline yields null deltas cleanly
+  const r3 = collectPerSsrcStats(
+    [{ id: "in-v-102", type: "inbound-rtp", kind: "video", ssrc: 102, timestamp: 4000, bytesReceived: 12000, packetsReceived: 20, packetsLost: 0 }],
+    ssrcMap
+  );
+  assert.equal(r3.bitrateKbps, null);
+  assert.equal(r3.packetLossPct, null);
+});

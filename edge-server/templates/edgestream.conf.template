@@ -21,6 +21,12 @@ upstream ai_upstream {
     keepalive 4;
 }
 
+log_format edgestream_json escape=json
+    '{"ts":"$time_iso8601","remote_addr":"$remote_addr","method":"$request_method",'
+    '"uri":"$request_uri","status":$status,"bytes":$body_bytes_sent,'
+    '"cache":"$upstream_cache_status","rt":$request_time,'
+    '"urt":"$upstream_response_time","ustatus":"$upstream_status","uaddr":"$upstream_addr"}';
+
 # ── HTTP (port 80): local health check + redirect to HTTPS ────────────────────
 server {
     listen 80;
@@ -51,6 +57,7 @@ server {
 
     # Match Origin MAX_UPLOAD_SIZE_MB (500 MB) for admin uploads over HTTPS
     client_max_body_size 512m;
+    access_log /var/log/nginx/access.log edgestream_json;
 
     # Never expose MediaMTX internal auth/hook routes or control API
     location /internal/ {
@@ -189,6 +196,31 @@ server {
     }
 
     # ── Optional AI telemetry proxy (avoids mixed-content on HTTPS) ───────────
+    location = /ai/metrics/prometheus {
+        return 403;
+    }
+
+    location ^~ /ai/v2/infra/ {
+        return 403;
+    }
+
+    location = /ai/v2/stream {
+        proxy_pass             http://ai_upstream/v2/stream;
+        proxy_http_version     1.1;
+        proxy_set_header       Connection        "";
+        proxy_set_header       Host              $http_host;
+        proxy_set_header       X-Real-IP         $remote_addr;
+        proxy_set_header       X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header       X-Forwarded-Proto $scheme;
+
+        proxy_cache            off;
+        proxy_no_cache         1;
+        proxy_cache_bypass     1;
+        proxy_buffering        off;
+        proxy_read_timeout     3600s;
+        proxy_send_timeout     60s;
+    }
+
     location /ai/ {
         proxy_pass             http://ai_upstream/;
         proxy_http_version     1.1;

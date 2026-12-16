@@ -1238,6 +1238,19 @@
         }
 
         const selectedProfile = liveQualitySelect?.value || "auto";
+        let aiTelemetryUrl = "";
+        try {
+          const cfgRes = await fetch(`${ORIGIN}/config/client`, { cache: "no-store", signal: AbortSignal.timeout(2000) });
+          if (cfgRes.ok) {
+            const cfg = await cfgRes.json();
+            let rawAi = (cfg.ai_server_url || "").trim().replace(/\/+$/, "");
+            if (rawAi.startsWith("/")) rawAi = `${ORIGIN}${rawAi}`;
+            if (rawAi && !(window.location.protocol === "https:" && rawAi.startsWith("http://"))) {
+              aiTelemetryUrl = rawAi;
+            }
+          }
+        } catch (_) {}
+
         const client = new window.EdgeStreamWebRtcClient({
           url: new URL(startData.whip_url, ORIGIN).toString(),
           direction: "publish",
@@ -1246,6 +1259,10 @@
           stream,
           qualityProfile: selectedProfile,
           adaptiveBitrate: selectedProfile === "auto",
+          sessionId: startData.session_id,
+          streamPath: "live",
+          streamTitle: title,
+          aiTelemetryUrl,
           onStateChange: async (state) => {
             if (state === "connected") {
               showBox(liveMsgBox, "Live broadcast connected and streaming!", "success");

@@ -1,19 +1,13 @@
 /**
- * webrtc_client.js — Resilient MediaMTX-compatible WHIP (publish) & WHEP (playback) client.
+ * webrtc_client.js — Resilient MediaMTX-compatible WHIP (publish) & WHEP (playback) client
+ * with per-SSRC delta telemetry (1s local sampling / 2s batched delivery).
  *
  * Implements WebRTC-HTTP Ingestion Protocol (WHIP) and WebRTC-HTTP Egress Protocol (WHEP)
  * compatible with bluenviron/mediamtx v1.x (MIT License: https://github.com/bluenviron/mediamtx).
- *
- * Includes:
- * - Fast bounded ICE gathering + trickle-ICE PATCH support
- * - RTCRtpSender encoding parameters & hysteresis-based adaptive bitrate (ABR) for publishers
- * - Jitter-buffer target tuning (jitterBufferTarget / playoutDelayHint) for low-latency playback
- * - Graceful disconnection detection, bounded reconnect/ICE-recovery, and clean teardown
  */
 (function (global) {
   "use strict";
 
-  // Quality tiers ordered from highest to lowest for broadcaster adaptive bitrate.
   const PUBLISH_QUALITY_TIERS = [
     { name: "720p", maxWidth: 1280, maxHeight: 720, maxBitrate: 1_800_000, maxFramerate: 30, scaleDown: 1.0 },
     { name: "540p", maxWidth: 960,  maxHeight: 540, maxBitrate: 1_100_000, maxFramerate: 30, scaleDown: 1.333 },
@@ -25,6 +19,13 @@
   const DEFAULT_JITTER_BUFFER_MS = 120;
   const DISCONNECT_GRACE_MS = 2500;
   const MAX_AUTO_RECONNECTS = 2;
+
+  function counterDelta(cur, prev) {
+    if (typeof cur !== "number" || !Number.isFinite(cur)) return null;
+    if (typeof prev !== "number" || !Number.isFinite(prev)) return null;
+    if (cur < prev) return null; // counter reset / SSRC rollover
+    return cur - prev;
+  }
 
   function parseIceCredentials(sdp) {
     const ufragMatch = sdp.match(/a=ice-ufrag:([^\r\n]+)/);
@@ -49,7 +50,6 @@
       return resolveSignalingUrl(locationHeader);
     }
     const req = new URL(requestUrl, global.location.origin);
-    // Preserve reverse-proxy prefix (e.g., /webrtc) if upstream returned an unprefixed root path.
     const prefixMatch = req.pathname.match(/^(\/[^/]+)\/live-/);
     if (prefixMatch && locationHeader.startsWith("/") && !locationHeader.startsWith(prefixMatch[1] + "/")) {
       return `${req.origin}${prefixMatch[1]}${locationHeader}`;
@@ -79,9 +79,6 @@
     const codecs = global.RTCRtpSender?.getCapabilities?.("video")?.codecs || [];
     if (!codecs.length || typeof transceiver.setCodecPreferences !== "function") return;
 
-    // MediaMTX fMP4 HLS muxer supports H.264, VP9, and AV1 (not VP8).
-    // Prioritize Constrained Baseline H.264 first for broad decode/hardware support,
-    // then remaining H.264, then VP9/AV1, keeping VP8 last.
     const scoreCodec = (codec) => {
       const mime = (codec.mimeType || "").toLowerCase();
       if (mime === "video/h264") {
@@ -119,7 +116,6 @@
   function isUsableIceCandidate(cand) {
     const str = cand?.candidate || "";
     if (!str) return false;
-    // Link-local 169.254.x.x or mDNS .local candidates often fail cross-network
     if (str.includes("169.254.") || str.includes(".local ")) return false;
     return (
       str.includes(" typ srflx") ||
@@ -140,23 +136,6 @@
   }
 
   class EdgeStreamWebRtcClient {
-    /**
-     * @param {Object} opts
-     * @param {string} opts.url - WHIP or WHEP endpoint URL
-     * @param {'publish'|'read'} opts.direction - publish (WHIP) or read (WHEP)
-     * @param {string} [opts.token] - Optional Bearer token (for WHIP publish)
-     * @param {Array} [opts.iceServers] - RTCIceServer list from origin API
-     * @param {MediaStream} [opts.stream] - Local MediaStream when publishing
-     * @param {HTMLVideoElement} [opts.videoEl] - Remote video element when reading
-     * @param {string} [opts.qualityProfile] - Initial publish tier ('auto'|'720p'|'540p'|'480p'|'360p')
-     * @param {boolean} [opts.adaptiveBitrate] - Enable hysteresis ABR for publisher (default true)
-     * @param {number} [opts.jitterBufferTargetMs] - Target WebRTC receiver jitter buffer in ms
-     * @param {number} [opts.maxReconnects] - Max automatic reconnect attempts on transient drops
-     * @param {Function} [opts.onStateChange] - Called with state string
-     * @param {Function} [opts.onIcePath] - Called with candidate pair summary ('direct'|'stun'|'relay')
-     * @param {Function} [opts.onPublishStats] - Called periodically with publisher quality/ABR info
-     * @param {Function} [opts.onError] - Called with Error
-     */
     constructor(opts) {
       this.url = resolveSignalingUrl(opts.url);
       this.direction = opts.direction || "read";
@@ -172,6 +151,13 @@
       this.maxReconnects = Number.isFinite(opts.maxReconnects)
         ? Math.max(0, opts.maxReconnects)
         : MAX_AUTO_RECONNECTS;
+
+      // Optional publisher v2 telemetry batching configuration
+      this.sessionId = opts.sessionId || "";
+      this.streamPath = opts.streamPath || "";
+      this.streamTitle = opts.streamTitle || "";
+      this.aiTelemetryUrl = (opts.aiTelemetryUrl || "").replace(/\/+$/, "");
+      this.aiTelemetryToken = opts.aiTelemetryToken || "";
 
       this.onStateChange = opts.onStateChange || (() => {});
       this.onIcePath = opts.onIcePath || (() => {});
@@ -191,11 +177,22 @@
       this._disconnectTimer = null;
       this._reconnectTimer = null;
       this._abrTimer = null;
+      this._pubSampleTimer = null;
+      this._pubFlushTimer = null;
       this._abortController = null;
       this._reconnectAttempts = 0;
       this._reconnecting = false;
       this._hasConnectedOnce = false;
       this._terminalFailureNotified = false;
+
+      // Connection & ICE diagnostics exported for metrics.js and broadcaster telemetry
+      this.connectStartedAtMs = null;
+      this.connEstabMs = null;
+      this.iceRestarts = 0;
+      this.iceFailures = 0;
+      this.selectedPairId = null;
+      this.iceCandidateType = null;
+      this.icePathLabel = null;
 
       this._videoSender = null;
       this._audioSender = null;
@@ -205,6 +202,9 @@
       );
       this._minTierIndex = this._tierIndex;
       this._prevOutStats = null;
+      this._prevOutBySsrc = new Map();
+      this._pubBatchQueue = [];
+      this._pubSeqNo = 0;
       this._badHealthStreak = 0;
       this._goodHealthStreak = 0;
       this._lastTierChangeAt = 0;
@@ -287,19 +287,24 @@
           }
         });
         if (!activePair) return;
+        this.selectedPairId = activePair.id || null;
         const local = candidates.get(activePair.localCandidateId);
         const remote = candidates.get(activePair.remoteCandidateId);
         const types = [local?.candidateType, remote?.candidateType];
         if (types.includes("relay")) {
+          this.iceCandidateType = "relay";
+          this.icePathLabel = "TURN Relay";
           this.onIcePath("relay");
         } else if (types.includes("srflx") || types.includes("prflx")) {
+          this.iceCandidateType = types.includes("srflx") ? "srflx" : "prflx";
+          this.icePathLabel = "STUN Peer";
           this.onIcePath("stun");
         } else if (types.includes("host")) {
+          this.iceCandidateType = "host";
+          this.icePathLabel = "Direct Peer";
           this.onIcePath("host");
         }
-      } catch (_) {
-        // Ignore stats failures
-      }
+      } catch (_) {}
     }
 
     async _applyPublisherEncodingParams(tierIdx) {
@@ -331,7 +336,6 @@
           if (!Array.isArray(aparams.encodings) || aparams.encodings.length === 0) {
             aparams.encodings = [{}];
           }
-          // Preserve crisp audio even when video adapts down
           aparams.encodings[0] = {
             ...aparams.encodings[0],
             maxBitrate: AUDIO_TARGET_BPS,
@@ -339,15 +343,192 @@
             networkPriority: "high",
           };
           await this._audioSender.setParameters(aparams);
-        } catch (_) {
-          // Audio parameter tuning is best-effort across browsers
-        }
+        } catch (_) {}
       }
+    }
+
+    _enqueuePublisherTelemetry(sample) {
+      if (!this.aiTelemetryUrl || !this.sessionId) return;
+      this._pubSeqNo += 1;
+      const item = {
+        session_id: this.sessionId,
+        role: "broadcaster",
+        seq_no: this._pubSeqNo,
+        event_id: `${this.sessionId}:broadcaster:${this._pubSeqNo}`,
+        recorded_at: new Date().toISOString(),
+        video_id: this.streamPath || null,
+        video_title: this.streamTitle || "Live Broadcast",
+        stream_mode: "live-webrtc",
+        transport: "webrtc",
+        quality_profile: this.qualityProfile,
+        ice_path: this.icePathLabel || null,
+        ice_candidate_type: this.iceCandidateType || null,
+        selected_pair_id: this.selectedPairId || null,
+        connection_state: this.pc?.connectionState || null,
+        conn_estab_ms: this.connEstabMs,
+        ice_restarts: this.iceRestarts,
+        ice_failures: this.iceFailures,
+        ...sample,
+      };
+      if (this._pubBatchQueue.length >= 64) {
+        this._pubBatchQueue.shift(); // Bounded queue
+      }
+      this._pubBatchQueue.push(item);
+      if (sample.event_type && sample.event_type !== "sample") {
+        this._flushPublisherTelemetry(false);
+      }
+    }
+
+    async _flushPublisherTelemetry(useBeacon = false) {
+      if (!this.aiTelemetryUrl || !this.sessionId || !this._pubBatchQueue.length) return;
+      const batch = this._pubBatchQueue.splice(0, this._pubBatchQueue.length);
+      const body = JSON.stringify({
+        schema_version: "2.0",
+        session_id: this.sessionId,
+        role: "broadcaster",
+        sent_at: new Date().toISOString(),
+        samples: batch,
+      });
+      const url = `${this.aiTelemetryUrl}/v2/telemetry/batch`;
+      try {
+        if (useBeacon && global.navigator?.sendBeacon) {
+          global.navigator.sendBeacon(url, new Blob([body], { type: "application/json" }));
+          return;
+        }
+        const headers = { "Content-Type": "application/json" };
+        if (this.aiTelemetryToken) {
+          headers["Authorization"] = `Bearer ${this.aiTelemetryToken}`;
+        }
+        await fetch(url, {
+          method: "POST",
+          headers,
+          body,
+          keepalive: Boolean(useBeacon),
+          signal: AbortSignal.timeout(2500),
+        });
+      } catch (_) {}
+    }
+
+    async _sampleBroadcasterMetrics() {
+      if (this.closed || !this.pc) return;
+      try {
+        const stats = await this.pc.getStats();
+        let outVideo = null;
+        let outAudio = null;
+        let remoteInVideo = null;
+        let activePair = null;
+
+        stats.forEach((report) => {
+          if (report.type === "outbound-rtp" && report.kind === "video") {
+            if (!outVideo || (report.bytesSent || 0) >= (outVideo.bytesSent || 0)) outVideo = report;
+          } else if (report.type === "outbound-rtp" && report.kind === "audio") {
+            outAudio = report;
+          } else if (report.type === "remote-inbound-rtp" && report.kind === "video") {
+            remoteInVideo = report;
+          } else if (report.type === "transport" && report.selectedCandidatePairId) {
+            activePair = stats.get(report.selectedCandidatePairId) || activePair;
+          } else if (report.type === "candidate-pair" && report.nominated && report.state === "succeeded") {
+            activePair = activePair || report;
+          }
+        });
+
+        const vTrack = this.localStream?.getVideoTracks?.()[0];
+        const trackSettings = vTrack?.getSettings?.() || {};
+        let resolution = trackSettings.height ? `${trackSettings.height}p` : null;
+
+        let outVideoKbps = null;
+        let outAudioKbps = null;
+        let framesCapturedDelta = null;
+        let framesEncodedDelta = null;
+        let framesSentDelta = null;
+        let retxDelta = null;
+        let encodeDelayMs = null;
+        let fps = typeof outVideo?.framesPerSecond === "number" ? outVideo.framesPerSecond : (trackSettings.frameRate || null);
+
+        if (outVideo) {
+          if (outVideo.frameHeight) resolution = `${outVideo.frameHeight}p`;
+          const ssrcKey = `v:${outVideo.ssrc || "0"}`;
+          const prev = this._prevOutBySsrc.get(ssrcKey);
+          const ts = outVideo.timestamp;
+          if (prev && typeof ts === "number" && ts > prev.timestamp) {
+            const dtMs = ts - prev.timestamp;
+            const dBytes = counterDelta(outVideo.bytesSent, prev.bytesSent);
+            if (dBytes !== null && dtMs > 0) outVideoKbps = (dBytes * 8) / dtMs;
+            framesCapturedDelta = counterDelta(outVideo.framesCaptured, prev.framesCaptured);
+            framesEncodedDelta = counterDelta(outVideo.framesEncoded, prev.framesEncoded);
+            framesSentDelta = counterDelta(outVideo.framesSent, prev.framesSent);
+            retxDelta = counterDelta(outVideo.retransmittedPacketsSent, prev.retransmittedPacketsSent);
+            const dEncSec = counterDelta(outVideo.totalEncodeTime, prev.totalEncodeTime);
+            if (dEncSec !== null && framesEncodedDelta !== null && framesEncodedDelta > 0) {
+              encodeDelayMs = (dEncSec / framesEncodedDelta) * 1000;
+            }
+          }
+          this._prevOutBySsrc.set(ssrcKey, {
+            timestamp: ts,
+            bytesSent: outVideo.bytesSent,
+            framesCaptured: outVideo.framesCaptured,
+            framesEncoded: outVideo.framesEncoded,
+            framesSent: outVideo.framesSent,
+            retransmittedPacketsSent: outVideo.retransmittedPacketsSent,
+            totalEncodeTime: outVideo.totalEncodeTime,
+          });
+        }
+
+        if (outAudio) {
+          const aKey = `a:${outAudio.ssrc || "0"}`;
+          const prevA = this._prevOutBySsrc.get(aKey);
+          const tsA = outAudio.timestamp;
+          if (prevA && typeof tsA === "number" && tsA > prevA.timestamp) {
+            const dtMs = tsA - prevA.timestamp;
+            const dBytes = counterDelta(outAudio.bytesSent, prevA.bytesSent);
+            if (dBytes !== null && dtMs > 0) outAudioKbps = (dBytes * 8) / dtMs;
+          }
+          this._prevOutBySsrc.set(aKey, { timestamp: tsA, bytesSent: outAudio.bytesSent });
+        }
+
+        const rttMs =
+          typeof remoteInVideo?.roundTripTime === "number"
+            ? remoteInVideo.roundTripTime * 1000
+            : (typeof activePair?.currentRoundTripTime === "number"
+                ? activePair.currentRoundTripTime * 1000
+                : null);
+        const jitterMs = typeof remoteInVideo?.jitter === "number" ? remoteInVideo.jitter * 1000 : null;
+        const lossPct = typeof remoteInVideo?.fractionLost === "number" ? remoteInVideo.fractionLost * 100 : null;
+        const availBwKbps =
+          typeof activePair?.availableOutgoingBitrate === "number"
+            ? activePair.availableOutgoingBitrate / 1000
+            : null;
+
+        this._enqueuePublisherTelemetry({
+          event_type: "sample",
+          resolution,
+          fps: fps !== null ? Number(Number(fps).toFixed(1)) : null,
+          bitrate_kbps: outVideoKbps !== null ? Number(outVideoKbps.toFixed(1)) : null,
+          audio_bitrate_kbps: outAudioKbps !== null ? Number(outAudioKbps.toFixed(1)) : null,
+          outgoing_bitrate_kbps: outVideoKbps !== null ? Number(outVideoKbps.toFixed(1)) : null,
+          available_bw_kbps: availBwKbps !== null ? Number(availBwKbps.toFixed(1)) : null,
+          packet_loss_pct: lossPct !== null ? Number(lossPct.toFixed(2)) : null,
+          retransmissions_delta: retxDelta,
+          rtt_ms: rttMs !== null ? Number(rttMs.toFixed(1)) : null,
+          jitter_ms: jitterMs !== null ? Number(jitterMs.toFixed(2)) : null,
+          frames_captured_delta: framesCapturedDelta,
+          frames_encoded_delta: framesEncodedDelta,
+          frames_sent_delta: framesSentDelta,
+          encoding_delay_ms: encodeDelayMs !== null ? Number(encodeDelayMs.toFixed(2)) : null,
+          quality_limitation: outVideo?.qualityLimitationReason || null,
+        });
+      } catch (_) {}
     }
 
     _startPublisherAbrLoop() {
       this._stopPublisherAbrLoop();
       if (this.direction !== "publish") return;
+
+      // Sample broadcaster WebRTC stats every 1s locally, submit batched every 2s
+      if (this.aiTelemetryUrl && this.sessionId) {
+        this._pubSampleTimer = setInterval(() => this._sampleBroadcasterMetrics(), 1000);
+        this._pubFlushTimer = setInterval(() => this._flushPublisherTelemetry(false), 2000);
+      }
 
       this._abrTimer = setInterval(async () => {
         if (this.closed || !this.pc || this.pc.connectionState !== "connected") return;
@@ -432,7 +613,6 @@
           if (isBandwidthStarved || isCpuLimited || isLossHigh || isRttHigh) {
             this._badHealthStreak += 1;
             this._goodHealthStreak = 0;
-            // Step down after 2 consecutive degraded windows (4s) with >=8s cooldown
             if (
               this._badHealthStreak >= 2 &&
               this._tierIndex < PUBLISH_QUALITY_TIERS.length - 1 &&
@@ -442,6 +622,11 @@
               this._badHealthStreak = 0;
               this._lastTierChangeAt = nowMs;
               await this._applyPublisherEncodingParams(this._tierIndex);
+              this._enqueuePublisherTelemetry({
+                event_type: "abr_shift",
+                resolution: PUBLISH_QUALITY_TIERS[this._tierIndex].name,
+                quality_limitation: limitation,
+              });
             }
           } else {
             this._badHealthStreak = 0;
@@ -455,7 +640,6 @@
 
             if (hasHeadroom) {
               this._goodHealthStreak += 1;
-              // Gradual recovery after 10 consecutive healthy windows (~20s) + 25s cooldown
               if (
                 this._goodHealthStreak >= 10 &&
                 this._tierIndex > this._minTierIndex &&
@@ -465,14 +649,17 @@
                 this._goodHealthStreak = 0;
                 this._lastTierChangeAt = nowMs;
                 await this._applyPublisherEncodingParams(this._tierIndex);
+                this._enqueuePublisherTelemetry({
+                  event_type: "abr_shift",
+                  resolution: PUBLISH_QUALITY_TIERS[this._tierIndex].name,
+                  quality_limitation: "none",
+                });
               }
             } else {
               this._goodHealthStreak = 0;
             }
           }
-        } catch (_) {
-          // Ignore transient stats errors
-        }
+        } catch (_) {}
       }, 2000);
     }
 
@@ -481,7 +668,16 @@
         clearInterval(this._abrTimer);
         this._abrTimer = null;
       }
+      if (this._pubSampleTimer) {
+        clearInterval(this._pubSampleTimer);
+        this._pubSampleTimer = null;
+      }
+      if (this._pubFlushTimer) {
+        clearInterval(this._pubFlushTimer);
+        this._pubFlushTimer = null;
+      }
       this._prevOutStats = null;
+      this._prevOutBySsrc.clear();
     }
 
     _clearTimers() {
@@ -543,12 +739,16 @@
     async _attemptReconnect(reason) {
       if (this.closed || this._reconnecting) return;
       if (!this._hasConnectedOnce || this._reconnectAttempts >= this.maxReconnects) {
+        this.iceFailures += 1;
+        this._enqueuePublisherTelemetry({ event_type: "ice_failure" });
         this._notifyTerminalFailure(reason);
         return;
       }
 
       this._reconnecting = true;
       this._reconnectAttempts += 1;
+      this.iceRestarts += 1;
+      this._enqueuePublisherTelemetry({ event_type: "ice_restart" });
       const delayMs = this._reconnectAttempts === 1 ? 800 : 2000;
       this.onStateChange("reconnecting");
 
@@ -565,6 +765,8 @@
           if (this._reconnectAttempts < this.maxReconnects) {
             this._attemptReconnect(err?.message || reason);
           } else {
+            this.iceFailures += 1;
+            this._enqueuePublisherTelemetry({ event_type: "ice_failure" });
             this._notifyTerminalFailure(err?.message || reason);
           }
         }
@@ -592,6 +794,7 @@
 
     async _connectSession() {
       if (this.closed) return;
+      this.connectStartedAtMs = Date.now();
 
       const discovered = await this._discoverIceServers();
       const iceServers = mergeIceServers(this.iceServers, discovered);
@@ -660,6 +863,7 @@
 
       const handleDisconnect = () => {
         if (this.closed || this._reconnecting) return;
+        this._enqueuePublisherTelemetry({ event_type: "ice_disconnect" });
         this.onStateChange("disconnected");
         if (!this._disconnectTimer) {
           this._disconnectTimer = setTimeout(() => {
@@ -677,12 +881,16 @@
           clearTimeout(this._disconnectTimer);
           this._disconnectTimer = null;
         }
+        if (this.connEstabMs === null && this.connectStartedAtMs !== null) {
+          this.connEstabMs = Math.max(0, Date.now() - this.connectStartedAtMs);
+        }
         this._hasConnectedOnce = true;
         this._reconnectAttempts = 0;
         this._terminalFailureNotified = false;
         this.onStateChange("connected");
         this._inspectSelectedIcePath();
         if (this.direction === "publish") {
+          this._enqueuePublisherTelemetry({ event_type: "connected" });
           this._startPublisherAbrLoop();
         }
       };
@@ -743,7 +951,6 @@
             this._pendingCandidates.push(ev.candidate);
             if (!sawUsable && isUsableIceCandidate(ev.candidate)) {
               sawUsable = true;
-              // Allow a short 300ms settle window for additional reflexive/relay candidates
               this._iceSettleTimer = setTimeout(finish, 300);
             }
           }
@@ -814,6 +1021,7 @@
     stop(useBeacon = false) {
       if (this.closed) return;
       this.closed = true;
+      this._flushPublisherTelemetry(useBeacon);
       this._clearTimers();
       this._teardownPeerOnly(useBeacon);
     }

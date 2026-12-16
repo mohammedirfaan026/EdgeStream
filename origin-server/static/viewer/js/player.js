@@ -209,8 +209,11 @@ window.edgeStream = {
   pendingCacheHits: 0,
   pendingCacheMisses: 0,
   liveLatencyMs: null,
+  playbackStartedAtMs: Date.now(),
+  startupTimeMs: null,
   bufferingStartedAt: null,
   accumulatedBufferingMs: 0,
+  emitTelemetryEvent: null,
   warnDismissed: false,
 };
 
@@ -600,8 +603,10 @@ async function connectWebRtcViewer(liveData, opts = {}) {
   statCache.textContent = "Connecting...";
 
   const handleFailure = () => {
+    window.edgeStream.emitTelemetryEvent?.("ice_failure");
     if (allowHlsFallback && !liveHlsActive && !sessionTransportState.triedHls) {
       sessionTransportState.locked = "hls";
+      window.edgeStream.emitTelemetryEvent?.("hls_fallback");
       connectLiveHlsFallback(liveData, { allowWebRtcFallback: false });
       return;
     }
@@ -917,6 +922,9 @@ videoEl.addEventListener("click", () => btnPlay.click());
 videoEl.addEventListener("dblclick", () => btnFullscreen.click());
 
 videoEl.addEventListener("loadeddata", () => {
+  if (window.edgeStream.startupTimeMs === null && window.edgeStream.playbackStartedAtMs) {
+    window.edgeStream.startupTimeMs = Math.max(0, Date.now() - window.edgeStream.playbackStartedAtMs);
+  }
   if (mode === "live") {
     if (liveFrameTimer) {
       clearTimeout(liveFrameTimer);
@@ -935,6 +943,9 @@ videoEl.addEventListener("play", () => {
 });
 videoEl.addEventListener("pause", updatePlayButton);
 videoEl.addEventListener("playing", () => {
+  if (window.edgeStream.startupTimeMs === null && window.edgeStream.playbackStartedAtMs) {
+    window.edgeStream.startupTimeMs = Math.max(0, Date.now() - window.edgeStream.playbackStartedAtMs);
+  }
   if (liveFrameTimer) {
     clearTimeout(liveFrameTimer);
     liveFrameTimer = null;
@@ -952,6 +963,7 @@ videoEl.addEventListener("playing", () => {
 videoEl.addEventListener("waiting", () => {
   if (window.edgeStream.bufferingStartedAt === null && !videoEl.paused) {
     window.edgeStream.bufferingStartedAt = Date.now();
+    window.edgeStream.emitTelemetryEvent?.("buffering_start");
   }
   if (mode === "vod") {
     showSpinner("Buffering...");
