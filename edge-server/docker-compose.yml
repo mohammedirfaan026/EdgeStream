@@ -24,15 +24,21 @@ services:
     image: bluenviron/mediamtx:1
     container_name: edgestream-mediamtx
     environment:
-      MTX_AUTHHTTPADDRESS: ${MEDIAMTX_AUTH_HTTP_URL:-http://100.123.227.15:8000/internal/mediamtx/auth}
-      MTX_WEBRTCADDITIONALHOSTS: ${WEBRTC_ADDITIONAL_HOSTS:-desktop-j1e0ufj.tail31b880.ts.net,100.122.251.117}
+      MTX_AUTHHTTPADDRESS: ${MEDIAMTX_AUTH_HTTP_URL:-http://host.docker.internal:8000/internal/mediamtx/auth}
+      MTX_WEBRTCADDITIONALHOSTS: ${WEBRTC_ADDITIONAL_HOSTS:-}
+      MTX_WEBRTCIPSFROMINTERFACES: ${WEBRTC_IPS_FROM_INTERFACES:-no}
       MTX_WEBRTCICESERVERS2_0_URL: ${STUN_URL:-stun:stun.l.google.com:19302}
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
     ports:
-      - "${MEDIAMTX_API_BIND}:9997:9997/tcp"
-      - "${MEDIAMTX_API_BIND}:8189:8189/tcp"
-      - "${MEDIAMTX_API_BIND}:8189:8189/udp"
+      # Private Control API: bind only to loopback or private Tailscale IP
+      - "${MEDIAMTX_API_BIND:-127.0.0.1}:${MEDIAMTX_API_PORT:-9997}:9997/tcp"
+      # Public WebRTC media plane: separate from private control-plane bind
+      - "${MEDIA_BIND:-0.0.0.0}:${WEBRTC_UDP_PORT:-8189}:8189/tcp"
+      - "${MEDIA_BIND:-0.0.0.0}:${WEBRTC_UDP_PORT:-8189}:8189/udp"
+    networks:
+      - default
+      - edge-relay
     restart: unless-stopped
 
   coturn:
@@ -43,12 +49,12 @@ services:
       - "--log-file=stdout"
       - "--listening-ip=0.0.0.0"
       - "--relay-ip=172.30.240.2"
-      - "--external-ip=${MEDIAMTX_API_BIND}/172.30.240.2"
-      - "--listening-port=3478"
-      - "--tls-listening-port=5349"
-      - "--min-port=40000"
-      - "--max-port=40048"
-      - "--realm=desktop-j1e0ufj.tail31b880.ts.net"
+      - "--external-ip=${TURN_EXTERNAL_IP:?set TURN_EXTERNAL_IP in edge-server/.env}/172.30.240.2"
+      - "--listening-port=${TURN_PORT:-3478}"
+      - "--tls-listening-port=${TURN_TLS_PORT:-5349}"
+      - "--min-port=${TURN_MIN_PORT:-40000}"
+      - "--max-port=${TURN_MAX_PORT:-40048}"
+      - "--realm=${TURN_REALM:-localhost}"
       - "--use-auth-secret"
       - "--static-auth-secret=${TURN_SHARED_SECRET:?set TURN_SHARED_SECRET in edge-server/.env}"
       - "--cert=/etc/coturn/certs/fullchain.pem"
@@ -56,13 +62,14 @@ services:
       - "--fingerprint"
       - "--no-multicast-peers"
     ports:
-      - "${MEDIAMTX_API_BIND}:3478:3478/tcp"
-      - "${MEDIAMTX_API_BIND}:3478:3478/udp"
-      - "${MEDIAMTX_API_BIND}:5349:5349/tcp"
-      - "${MEDIAMTX_API_BIND}:40000-40048:40000-40048/udp"
+      - "${MEDIA_BIND:-0.0.0.0}:${TURN_PORT:-3478}:3478/tcp"
+      - "${MEDIA_BIND:-0.0.0.0}:${TURN_PORT:-3478}:3478/udp"
+      - "${MEDIA_BIND:-0.0.0.0}:${TURN_TLS_PORT:-5349}:5349/tcp"
+      - "${MEDIA_BIND:-0.0.0.0}:${TURN_MIN_PORT:-40000}-${TURN_MAX_PORT:-40048}:${TURN_MIN_PORT:-40000}-${TURN_MAX_PORT:-40048}/udp"
     volumes:
       - ${TLS_CERT_DIR:-./certs}:/etc/coturn/certs:ro
     networks:
+      default:
       edge-relay:
         ipv4_address: 172.30.240.2
     restart: unless-stopped

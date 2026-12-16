@@ -135,6 +135,109 @@ class MonitoringDashboardTests(unittest.TestCase):
         js_res = self.client.get("/dashboard/static/js/dashboard.js")
         self.assertEqual(js_res.status_code, 200)
 
+    def test_root_cause_distinguishes_network_decoder_jitter_and_bandwidth(self):
+        # 1. Decoder overload: dropped frames + freezes with very low packet loss and jitter
+        res_dec = self.client.post(
+            "/metrics/ingest",
+            json={
+                "session_id": "sess-decoder",
+                "video_id": "live-1",
+                "timestamp": "2026-12-16T12:00:00Z",
+                "stream_mode": "live-webrtc",
+                "bitrate_kbps": 1500,
+                "packet_loss_pct": 0.1,
+                "rtt_ms": 28,
+                "jitter_ms": 6.0,
+                "jitter_buffer_delay_ms": 95.0,
+                "dropped_frames_delta": 14,
+                "freeze_count_delta": 2,
+                "freeze_duration_ms": 650.0,
+            },
+        )
+        self.assertEqual(res_dec.status_code, 200)
+        self.assertEqual(res_dec.json()["diagnosis_code"], "decoder_overload")
+
+        # 2. Network packet loss: high interval loss + retransmissions
+        res_net = self.client.post(
+            "/metrics/ingest",
+            json={
+                "session_id": "sess-loss",
+                "video_id": "live-1",
+                "timestamp": "2026-12-16T12:00:02Z",
+                "stream_mode": "live-webrtc",
+                "bitrate_kbps": 1200,
+                "packet_loss_pct": 3.4,
+                "retransmissions_delta": 24,
+                "rtt_ms": 45,
+                "jitter_ms": 18.0,
+                "dropped_frames_delta": 0,
+            },
+        )
+        self.assertEqual(res_net.status_code, 200)
+        self.assertEqual(res_net.json()["diagnosis_code"], "network_packet_loss")
+
+        # 3. Jitter-buffer growth without severe packet loss
+        res_jb = self.client.post(
+            "/metrics/ingest",
+            json={
+                "session_id": "sess-jitter",
+                "video_id": "live-1",
+                "timestamp": "2026-12-16T12:00:04Z",
+                "stream_mode": "live-webrtc",
+                "bitrate_kbps": 1400,
+                "packet_loss_pct": 0.4,
+                "rtt_ms": 140,
+                "jitter_ms": 48.0,
+                "jitter_buffer_delay_ms": 290.0,
+                "dropped_frames_delta": 0,
+            },
+        )
+        self.assertEqual(res_jb.status_code, 200)
+        self.assertEqual(res_jb.json()["diagnosis_code"], "jitter_buffer_growth")
+
+        # 4. Low bandwidth WebRTC
+        res_bw = self.client.post(
+            "/metrics/ingest",
+            json={
+                "session_id": "sess-bw",
+                "video_id": "live-1",
+                "timestamp": "2026-12-16T12:00:06Z",
+                "stream_mode": "live-webrtc",
+                "bitrate_kbps": 190,
+                "available_outgoing_bitrate_kbps": 220,
+                "packet_loss_pct": 0.2,
+                "rtt_ms": 40,
+            },
+        )
+        self.assertEqual(res_bw.status_code, 200)
+        self.assertEqual(res_bw.json()["diagnosis_code"], "insufficient_bandwidth")
+
+        # 5. Temporary disconnection (0 bitrate + buffering despite freeze counter)
+        res_disc = self.client.post(
+            "/metrics/ingest",
+            json={
+                "session_id": "sess-disc",
+                "video_id": "live-1",
+                "timestamp": "2026-12-16T12:00:08Z",
+                "stream_mode": "live-webrtc",
+                "bitrate_kbps": 0,
+                "is_buffering": True,
+                "freeze_count_delta": 1,
+                "freeze_duration_ms": 2500.0,
+                "packet_loss_pct": 0.0,
+            },
+        )
+        self.assertEqual(res_disc.status_code, 200)
+        self.assertEqual(res_disc.json()["diagnosis_code"], "disconnection")
+
+        dash = self.client.get("/dashboard/data").json()
+        by_sid = {d["session_id"]: d for d in dash["devices"]}
+        self.assertEqual(by_sid["sess-decoder"]["status_label"], "Decoder Overload")
+        self.assertIn("low network loss", by_sid["sess-decoder"]["explanation"].lower())
+        self.assertEqual(by_sid["sess-loss"]["status_label"], "Packet Loss")
+        self.assertEqual(by_sid["sess-jitter"]["status_label"], "High Jitter")
+        self.assertEqual(by_sid["sess-bw"]["status_label"], "Low Bandwidth")
+
 
 if __name__ == "__main__":
     unittest.main()

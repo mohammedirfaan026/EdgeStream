@@ -508,6 +508,28 @@
             <div class="detail-kv-val">${esc(d.speed_label || "Not measured")}</div>
           </div>
           <div>
+            <div class="detail-kv-label">Network (Loss / RTT / Jitter)</div>
+            <div class="detail-kv-val">${esc(
+              (d.packet_loss_pct !== null && d.packet_loss_pct !== undefined ? `${d.packet_loss_pct}%` : "—") +
+              " / " +
+              (d.rtt_ms !== null && d.rtt_ms !== undefined ? `${d.rtt_ms}ms` : "—") +
+              " / " +
+              (d.jitter_ms !== null && d.jitter_ms !== undefined ? `${d.jitter_ms}ms` : "—")
+            )}</div>
+          </div>
+          <div>
+            <div class="detail-kv-label">Jitter buffer / Latency</div>
+            <div class="detail-kv-val">${esc(
+              (d.jitter_buffer_delay_ms !== null && d.jitter_buffer_delay_ms !== undefined ? `${d.jitter_buffer_delay_ms}ms` : "—") +
+              " / " +
+              (d.playback_latency_ms !== null && d.playback_latency_ms !== undefined ? `${d.playback_latency_ms}ms` : "—")
+            )}</div>
+          </div>
+          <div>
+            <div class="detail-kv-label">Root cause</div>
+            <div class="detail-kv-val">${esc(d.diagnosis_code || "healthy")}</div>
+          </div>
+          <div>
             <div class="detail-kv-label">Last update</div>
             <div class="detail-kv-val">${formatClock(d.last_seen)}</div>
           </div>

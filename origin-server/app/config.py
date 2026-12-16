@@ -37,6 +37,9 @@ AI_SERVER_URL = os.getenv("AI_SERVER_URL", "")  # e.g. "/ai" or "https://ai.exam
 MEDIAMTX_API_URL        = os.getenv("MEDIAMTX_API_URL", "http://127.0.0.1:9997").rstrip("/")
 MEDIAMTX_INTERNAL_TOKEN = os.getenv("MEDIAMTX_INTERNAL_TOKEN", "")
 WEBRTC_SIGNALING_PREFIX = os.getenv("WEBRTC_SIGNALING_PREFIX", "/webrtc").rstrip("/")
+LIVE_TRANSPORT          = os.getenv("LIVE_TRANSPORT", "webrtc").strip().lower()
+if LIVE_TRANSPORT not in {"webrtc", "hls", "auto"}:
+    LIVE_TRANSPORT = "webrtc"
 LIVE_START_TIMEOUT_S    = int(os.getenv("LIVE_START_TIMEOUT_S", "30"))
 LIVE_RECONCILE_INTERVAL_S = float(os.getenv("LIVE_RECONCILE_INTERVAL_S", "2.0"))
 

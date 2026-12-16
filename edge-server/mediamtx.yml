@@ -26,7 +26,7 @@ srt: no
 
 # ── External HTTP Authentication (enforces session token & path validation) ───
 authMethod: http
-authHTTPAddress: http://100.123.227.15:8000/internal/mediamtx/auth
+authHTTPAddress: http://127.0.0.1:8000/internal/mediamtx/auth
 authHTTPExclude:
   - action: api
   - action: metrics
@@ -38,8 +38,8 @@ webrtcAddress: :8889
 webrtcAllowOrigin: '*'
 webrtcLocalUDPAddress: :8189
 webrtcLocalTCPAddress: :8189
-webrtcIPsFromInterfaces: yes
-webrtcAdditionalHosts: ["desktop-j1e0ufj.tail31b880.ts.net", "100.122.251.117"]
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: []
 
 # Overridden via MTX_WEBRTCADDITIONALHOSTS and MTX_WEBRTCICESERVERS2_0_URL in compose
 webrtcICEServers2:

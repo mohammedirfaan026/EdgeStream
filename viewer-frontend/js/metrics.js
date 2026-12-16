@@ -1,11 +1,11 @@
 /**
- * metrics.js - Collects VOD HLS and Live WebRTC/HLS playback telemetry and sends
- * it to the configured AI & Monitoring endpoint every 5 seconds.
+ * metrics.js - Collects VOD HLS and Live WebRTC/HLS playback telemetry using
+ * interval-based counter deltas (never cumulative lifetime packet loss).
  *
  * Design guarantees:
  *   1. Monitoring errors are caught silently so playback is never interrupted.
  *   2. Uses /config/client so HTTPS deployments avoid mixed-content errors.
- *   3. Sends device/title/delivery context and a disconnect beacon on page exit.
+ *   3. Handles WebRTC counter resets cleanly and guards against division by zero.
  */
 
 (function () {
@@ -25,9 +25,149 @@
   let resolvedAiServer = null;
   let configLoaded = false;
 
-  // WebRTC delta state for real incoming bitrate calculation
-  let prevRtcBytes = null;
-  let prevRtcTimestamp = null;
+  // Interval counter baselines (reset cleanly on reconnect / counter wrap)
+  let prevInboundBaseline = null;
+  let prevOutboundBaseline = null;
+
+  function counterDelta(cur, prev) {
+    if (typeof cur !== "number" || !Number.isFinite(cur)) return null;
+    if (typeof prev !== "number" || !Number.isFinite(prev)) return null;
+    if (cur < prev) return null; // counter reset (e.g. ICE restart / new peer connection)
+    return cur - prev;
+  }
+
+  /**
+   * Pure interval-delta calculator for WebRTC inbound-rtp + outbound-rtp stats.
+   * Returns { metrics, nextInboundBaseline, nextOutboundBaseline }.
+   */
+  function computeWebRtcIntervalStats(inbound, outbound, pair, prevIn, prevOut) {
+    const out = {
+      bitrateKbps: null,
+      outgoingBitrateKbps: null,
+      availableOutgoingBitrateKbps: null,
+      packetLossPct: null,
+      retransmissionsDelta: null,
+      rttMs: null,
+      jitterMs: null,
+      jitterBufferDelayMs: null,
+      framesReceivedDelta: null,
+      framesDecodedDelta: null,
+      droppedFramesDelta: null,
+      droppedFramesCumulative: null,
+      freezeCountDelta: null,
+      freezeDurationMs: null,
+      iceCandidateType: null,
+      icePath: null,
+    };
+
+    let nextIn = prevIn || null;
+    let nextOut = prevOut || null;
+
+    if (inbound) {
+      const ts = typeof inbound.timestamp === "number" ? inbound.timestamp : null;
+      if (prevIn && ts !== null && typeof prevIn.timestamp === "number" && ts > prevIn.timestamp) {
+        const dtMs = ts - prevIn.timestamp;
+        const dBytes = counterDelta(inbound.bytesReceived, prevIn.bytesReceived);
+        if (dBytes !== null && dtMs > 0) {
+          out.bitrateKbps = (dBytes * 8) / dtMs;
+        }
+
+        const dRecv = counterDelta(inbound.packetsReceived, prevIn.packetsReceived);
+        const dLostRaw =
+          typeof inbound.packetsLost === "number" && typeof prevIn.packetsLost === "number"
+            ? inbound.packetsLost - prevIn.packetsLost
+            : null;
+        if (dRecv !== null && dLostRaw !== null) {
+          // RFC 3550 cumulative packetsLost can momentarily dip if duplicates arrive; clamp delta >= 0.
+          const dLost = Math.max(0, dLostRaw);
+          const dTotal = dRecv + dLost;
+          if (dTotal > 0) {
+            out.packetLossPct = Math.min(100, Math.max(0, (dLost / dTotal) * 100));
+          }
+        }
+
+        const curRetx =
+          typeof inbound.retransmittedPacketsReceived === "number"
+            ? inbound.retransmittedPacketsReceived
+            : inbound.nackCount;
+        const prevRetx =
+          typeof prevIn.retransmittedPacketsReceived === "number"
+            ? prevIn.retransmittedPacketsReceived
+            : prevIn.nackCount;
+        out.retransmissionsDelta = counterDelta(curRetx, prevRetx);
+
+        out.framesReceivedDelta = counterDelta(inbound.framesReceived, prevIn.framesReceived);
+        out.framesDecodedDelta = counterDelta(inbound.framesDecoded, prevIn.framesDecoded);
+        out.droppedFramesDelta = counterDelta(inbound.framesDropped, prevIn.framesDropped);
+        out.freezeCountDelta = counterDelta(inbound.freezeCount, prevIn.freezeCount);
+
+        const dFreezeSec = counterDelta(inbound.totalFreezesDuration, prevIn.totalFreezesDuration);
+        if (dFreezeSec !== null) {
+          out.freezeDurationMs = dFreezeSec * 1000;
+        }
+
+        const dJbDelay = counterDelta(inbound.jitterBufferDelay, prevIn.jitterBufferDelay);
+        const dJbEmitted = counterDelta(inbound.jitterBufferEmittedCount, prevIn.jitterBufferEmittedCount);
+        if (dJbDelay !== null && dJbEmitted !== null && dJbEmitted > 0) {
+          out.jitterBufferDelayMs = (dJbDelay / dJbEmitted) * 1000;
+        }
+      }
+
+      if (typeof inbound.jitter === "number" && Number.isFinite(inbound.jitter)) {
+        out.jitterMs = inbound.jitter * 1000;
+      }
+      if (typeof inbound.framesDropped === "number") {
+        out.droppedFramesCumulative = inbound.framesDropped;
+      }
+
+      nextIn = {
+        timestamp: ts,
+        bytesReceived: inbound.bytesReceived,
+        packetsReceived: inbound.packetsReceived,
+        packetsLost: inbound.packetsLost,
+        retransmittedPacketsReceived: inbound.retransmittedPacketsReceived,
+        nackCount: inbound.nackCount,
+        framesReceived: inbound.framesReceived,
+        framesDecoded: inbound.framesDecoded,
+        framesDropped: inbound.framesDropped,
+        freezeCount: inbound.freezeCount,
+        totalFreezesDuration: inbound.totalFreezesDuration,
+        jitterBufferDelay: inbound.jitterBufferDelay,
+        jitterBufferEmittedCount: inbound.jitterBufferEmittedCount,
+      };
+    }
+
+    if (outbound) {
+      const ts = typeof outbound.timestamp === "number" ? outbound.timestamp : null;
+      if (prevOut && ts !== null && typeof prevOut.timestamp === "number" && ts > prevOut.timestamp) {
+        const dtMs = ts - prevOut.timestamp;
+        const dSent = counterDelta(outbound.bytesSent, prevOut.bytesSent);
+        if (dSent !== null && dtMs > 0) {
+          out.outgoingBitrateKbps = (dSent * 8) / dtMs;
+        }
+      }
+      nextOut = {
+        timestamp: ts,
+        bytesSent: outbound.bytesSent,
+      };
+    }
+
+    if (pair) {
+      if (typeof pair.currentRoundTripTime === "number" && Number.isFinite(pair.currentRoundTripTime)) {
+        out.rttMs = pair.currentRoundTripTime * 1000;
+      }
+      if (typeof pair.availableOutgoingBitrate === "number" && Number.isFinite(pair.availableOutgoingBitrate)) {
+        out.availableOutgoingBitrateKbps = pair.availableOutgoingBitrate / 1000;
+      }
+    }
+
+    return { metrics: out, nextInboundBaseline: nextIn, nextOutboundBaseline: nextOut };
+  }
+
+  window.EdgeStreamMetricsHelpers = {
+    counterDelta,
+    computeWebRtcIntervalStats,
+  };
 
   function getApiOrigin() {
     const qsServer = (new URLSearchParams(window.location.search).get("server") || "").trim().replace(/\/+$/, "");
@@ -115,65 +255,89 @@
     return 0;
   }
 
+  function drainBufferingDurationMs() {
+    let total = state.accumulatedBufferingMs || 0;
+    state.accumulatedBufferingMs = 0;
+    if (state.bufferingStartedAt !== null) {
+      const now = Date.now();
+      total += Math.max(0, now - state.bufferingStartedAt);
+      state.bufferingStartedAt = now;
+    }
+    return total > 0 ? Math.round(total) : 0;
+  }
+
   async function collectWebRtcStats(videoEl) {
     const pc = state.webrtc?.pc;
-    let bitrateKbps = null;
-    let packetLossPct = null;
-    let rttMs = null;
-    let droppedFrames = null;
     let resolution = videoEl.videoHeight ? `${videoEl.videoHeight}p` : null;
 
     if (!pc) {
-      return { bitrateKbps, packetLossPct, rttMs, droppedFrames, resolution };
+      prevInboundBaseline = null;
+      prevOutboundBaseline = null;
+      return { resolution };
     }
 
     try {
       const stats = await pc.getStats();
+      let inboundVideo = null;
+      let outboundVideo = null;
+      let activePair = null;
+      const candidates = new Map();
+
       stats.forEach((report) => {
         if (report.type === "inbound-rtp" && report.kind === "video") {
-          if (typeof report.bytesReceived === "number" && typeof report.timestamp === "number") {
-            if (prevRtcBytes !== null && prevRtcTimestamp !== null && report.timestamp > prevRtcTimestamp) {
-              const deltaBytes = report.bytesReceived - prevRtcBytes;
-              const deltaMs = report.timestamp - prevRtcTimestamp;
-              if (deltaBytes >= 0 && deltaMs > 0) {
-                bitrateKbps = (deltaBytes * 8) / deltaMs;
-              }
-            }
-            prevRtcBytes = report.bytesReceived;
-            prevRtcTimestamp = report.timestamp;
-          }
-
-          if (typeof report.packetsReceived === "number" && typeof report.packetsLost === "number") {
-            const total = report.packetsReceived + report.packetsLost;
-            if (total > 0) {
-              packetLossPct = Math.max(0, (report.packetsLost / total) * 100);
-            }
-          }
-
-          if (typeof report.framesDropped === "number") {
-            droppedFrames = report.framesDropped;
-          }
-          if (report.frameHeight) {
-            resolution = `${report.frameHeight}p`;
-          }
-        } else if (
-          report.type === "candidate-pair" &&
-          report.nominated &&
-          typeof report.currentRoundTripTime === "number"
-        ) {
-          rttMs = report.currentRoundTripTime * 1000;
+          inboundVideo = report;
+        } else if (report.type === "outbound-rtp" && report.kind === "video") {
+          outboundVideo = report;
+        } else if (report.type === "local-candidate" || report.type === "remote-candidate") {
+          candidates.set(report.id, report);
+        } else if (report.type === "transport" && report.selectedCandidatePairId) {
+          activePair = stats.get(report.selectedCandidatePairId) || activePair;
+        } else if (report.type === "candidate-pair" && report.nominated && report.state === "succeeded") {
+          activePair = activePair || report;
         }
       });
-    } catch (_) {}
 
-    if (bitrateKbps && statBitrate) {
-      statBitrate.textContent =
-        bitrateKbps >= 1000
-          ? `${(bitrateKbps / 1000).toFixed(1)} Mbps`
-          : `${Math.round(bitrateKbps)} kbps`;
+      if (inboundVideo?.frameHeight) {
+        resolution = `${inboundVideo.frameHeight}p`;
+      }
+
+      const { metrics, nextInboundBaseline, nextOutboundBaseline } = computeWebRtcIntervalStats(
+        inboundVideo,
+        outboundVideo,
+        activePair,
+        prevInboundBaseline,
+        prevOutboundBaseline
+      );
+      prevInboundBaseline = nextInboundBaseline;
+      prevOutboundBaseline = nextOutboundBaseline;
+
+      if (activePair) {
+        const local = candidates.get(activePair.localCandidateId);
+        const remote = candidates.get(activePair.remoteCandidateId);
+        const types = [local?.candidateType, remote?.candidateType];
+        if (types.includes("relay")) {
+          metrics.iceCandidateType = "relay";
+          metrics.icePath = "TURN Relay";
+        } else if (types.includes("srflx") || types.includes("prflx")) {
+          metrics.iceCandidateType = types.includes("srflx") ? "srflx" : "prflx";
+          metrics.icePath = "STUN Peer";
+        } else if (types.includes("host")) {
+          metrics.iceCandidateType = "host";
+          metrics.icePath = "Direct Peer";
+        }
+      }
+
+      if (metrics.bitrateKbps && statBitrate) {
+        statBitrate.textContent =
+          metrics.bitrateKbps >= 1000
+            ? `${(metrics.bitrateKbps / 1000).toFixed(1)} Mbps`
+            : `${Math.round(metrics.bitrateKbps)} kbps`;
+      }
+
+      return { ...metrics, resolution };
+    } catch (_) {
+      return { resolution };
     }
-
-    return { bitrateKbps, packetLossPct, rttMs, droppedFrames, resolution };
   }
 
   function updateRiskUI(riskScoreVal, warning, isPaused, isBuffering) {
@@ -224,10 +388,16 @@
     const isBuffering = videoEl.readyState < 3 && !isPaused;
     const resolution =
       state.currentResolution || (videoEl.videoHeight ? `${videoEl.videoHeight}p` : null);
+    const bufferingDurationMs = drainBufferingDurationMs();
 
     if (state.mode === "live" && !state.liveHlsActive) {
       const rtc = await collectWebRtcStats(videoEl);
       const activeLiveId = state.trackedLiveSessionId || "live-broadcast";
+      const estLatencyMs =
+        rtc.rttMs != null || rtc.jitterBufferDelayMs != null
+          ? Math.round((rtc.rttMs ? rtc.rttMs / 2 : 0) + (rtc.jitterBufferDelayMs || 0))
+          : null;
+
       return {
         session_id: sessionId,
         video_id: activeLiveId,
@@ -235,22 +405,35 @@
         timestamp: new Date().toISOString(),
         playback_time_s: parseFloat((videoEl.currentTime || 0).toFixed(2)),
         buffer_duration_s: 0.0,
-        bitrate_kbps: rtc.bitrateKbps ? parseFloat(rtc.bitrateKbps.toFixed(1)) : null,
-        dl_speed_kbps: rtc.bitrateKbps ? parseFloat(rtc.bitrateKbps.toFixed(1)) : null,
-        dl_time_ms: rtc.rttMs ? parseFloat(rtc.rttMs.toFixed(0)) : null,
+        bitrate_kbps: rtc.bitrateKbps !== null && rtc.bitrateKbps !== undefined ? parseFloat(rtc.bitrateKbps.toFixed(1)) : null,
+        outgoing_bitrate_kbps: rtc.outgoingBitrateKbps !== null && rtc.outgoingBitrateKbps !== undefined ? parseFloat(rtc.outgoingBitrateKbps.toFixed(1)) : null,
+        available_outgoing_bitrate_kbps: rtc.availableOutgoingBitrateKbps !== null && rtc.availableOutgoingBitrateKbps !== undefined ? parseFloat(rtc.availableOutgoingBitrateKbps.toFixed(1)) : null,
+        dl_speed_kbps: rtc.bitrateKbps !== null && rtc.bitrateKbps !== undefined ? parseFloat(rtc.bitrateKbps.toFixed(1)) : null,
+        dl_time_ms: rtc.rttMs !== null && rtc.rttMs !== undefined ? parseFloat(rtc.rttMs.toFixed(0)) : null,
         is_buffering: isBuffering,
         is_paused: isPaused,
+        buffering_duration_ms: bufferingDurationMs,
         quality_level: null,
         stream_mode: "live-webrtc",
         device_type: dev.device_type,
         device_os: dev.device_os,
         browser: dev.browser,
         delivery_method: "Live WebRTC",
-        ice_path: state.icePath || "Direct Peer",
+        ice_path: rtc.icePath || state.icePath || "Direct Peer",
+        ice_candidate_type: rtc.iceCandidateType || null,
         resolution: rtc.resolution || resolution,
-        packet_loss_pct: rtc.packetLossPct !== null ? parseFloat(rtc.packetLossPct.toFixed(2)) : null,
-        rtt_ms: rtc.rttMs !== null ? parseFloat(rtc.rttMs.toFixed(1)) : null,
-        dropped_frames: rtc.droppedFrames,
+        packet_loss_pct: rtc.packetLossPct !== null && rtc.packetLossPct !== undefined ? parseFloat(rtc.packetLossPct.toFixed(2)) : null,
+        retransmissions_delta: rtc.retransmissionsDelta,
+        rtt_ms: rtc.rttMs !== null && rtc.rttMs !== undefined ? parseFloat(rtc.rttMs.toFixed(1)) : null,
+        jitter_ms: rtc.jitterMs !== null && rtc.jitterMs !== undefined ? parseFloat(rtc.jitterMs.toFixed(2)) : null,
+        jitter_buffer_delay_ms: rtc.jitterBufferDelayMs !== null && rtc.jitterBufferDelayMs !== undefined ? parseFloat(rtc.jitterBufferDelayMs.toFixed(1)) : null,
+        frames_received_delta: rtc.framesReceivedDelta,
+        frames_decoded_delta: rtc.framesDecodedDelta,
+        dropped_frames: rtc.droppedFramesCumulative,
+        dropped_frames_delta: rtc.droppedFramesDelta,
+        freeze_count_delta: rtc.freezeCountDelta,
+        freeze_duration_ms: rtc.freezeDurationMs !== null && rtc.freezeDurationMs !== undefined ? parseFloat(rtc.freezeDurationMs.toFixed(1)) : null,
+        playback_latency_ms: estLatencyMs,
       };
     }
 
@@ -279,6 +462,8 @@
       dl_time_ms: parseFloat((state.lastFragDuration || 0).toFixed(0)),
       is_buffering: isBuffering,
       is_paused: isPaused,
+      buffering_duration_ms: bufferingDurationMs,
+      playback_latency_ms: state.mode === "live" ? state.liveLatencyMs : null,
       quality_level: currentLevel,
       stream_mode: streamMode,
       device_type: dev.device_type,

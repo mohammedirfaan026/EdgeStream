@@ -57,9 +57,22 @@ server {
         return 403;
     }
 
+    # ── Root & local viewer static assets ─────────────────────────────────
+    location = / {
+        return 302 /static/viewer/index.html;
+    }
+
+    location /static/viewer/ {
+        alias /usr/share/nginx/html/static/viewer/;
+        add_header Cache-Control "no-cache" always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header X-Edge-Server "EdgeStream-Nginx" always;
+    }
+
     # ── WebRTC WHIP/WHEP HTTP signaling — NEVER cache or buffer ───────────────
     location /webrtc/ {
         proxy_pass             http://mediamtx_webrtc/;
+        absolute_redirect      off;
         proxy_redirect         / /webrtc/;
         proxy_http_version     1.1;
         proxy_set_header       Connection        "";
@@ -74,6 +87,12 @@ server {
         proxy_buffering        off;
         proxy_request_buffering off;
 
+        proxy_hide_header      Access-Control-Allow-Origin;
+        proxy_hide_header      Access-Control-Allow-Methods;
+        proxy_hide_header      Access-Control-Allow-Headers;
+        proxy_hide_header      Access-Control-Expose-Headers;
+        proxy_hide_header      WWW-Authenticate;
+
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
         add_header X-Cache-Status "BYPASS" always;
         add_header X-Edge-Server "EdgeStream-Nginx" always;
@@ -81,6 +100,7 @@ server {
         add_header Access-Control-Allow-Methods "GET, HEAD, POST, PATCH, DELETE, OPTIONS" always;
         add_header Access-Control-Allow-Headers "Authorization, Content-Type, If-Match" always;
         add_header Access-Control-Expose-Headers "Location, Link, ETag" always;
+        add_header Access-Control-Allow-Private-Network "true" always;
 
         proxy_connect_timeout 5s;
         proxy_read_timeout    30s;
@@ -127,7 +147,16 @@ server {
 
     # ── Live session API, admin endpoints, client config, and video list ──────
     # Explicitly uncached and unbuffered so live status & control stay real-time.
-    location ~ ^/(live/|admin/|config/client|videos|health) {
+    location ~ ^/(live/|admin/|config/client|videos|health|static/admin\.html$) {
+        if ($request_method = 'OPTIONS') {
+            add_header Access-Control-Allow-Origin "*" always;
+            add_header Access-Control-Allow-Methods "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Authorization, Content-Type, If-Match, Range" always;
+            add_header Access-Control-Allow-Private-Network "true" always;
+            add_header Content-Length 0;
+            return 204;
+        }
+
         proxy_pass             http://origin_upstream;
         proxy_http_version     1.1;
         proxy_set_header       Connection        "";
@@ -142,9 +171,17 @@ server {
         proxy_buffering        off;
         proxy_request_buffering off;
 
+        proxy_hide_header      Access-Control-Allow-Origin;
+        proxy_hide_header      Access-Control-Allow-Methods;
+        proxy_hide_header      Access-Control-Allow-Headers;
+
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
         add_header X-Cache-Status "BYPASS" always;
         add_header X-Edge-Server "EdgeStream-Nginx" always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Authorization, Content-Type, If-Match, Range" always;
+        add_header Access-Control-Allow-Private-Network "true" always;
 
         proxy_connect_timeout 5s;
         proxy_read_timeout    120s;

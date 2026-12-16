@@ -54,6 +54,21 @@ class MetricsPayload(BaseModel):
     dropped_frames:     Optional[int]   = Field(None, ge=0)
     is_paused:          bool            = False
 
+    # Interval-delta WebRTC & live HLS diagnostic fields
+    outgoing_bitrate_kbps:           Optional[float] = Field(None, ge=0)
+    available_outgoing_bitrate_kbps: Optional[float] = Field(None, ge=0)
+    retransmissions_delta:           Optional[int]   = Field(None, ge=0)
+    jitter_ms:                       Optional[float] = Field(None, ge=0)
+    jitter_buffer_delay_ms:          Optional[float] = Field(None, ge=0)
+    frames_received_delta:           Optional[int]   = Field(None, ge=0)
+    frames_decoded_delta:            Optional[int]   = Field(None, ge=0)
+    dropped_frames_delta:            Optional[int]   = Field(None, ge=0)
+    freeze_count_delta:              Optional[int]   = Field(None, ge=0)
+    freeze_duration_ms:              Optional[float] = Field(None, ge=0)
+    playback_latency_ms:             Optional[float] = Field(None, ge=0)
+    buffering_duration_ms:           Optional[float] = Field(None, ge=0)
+    ice_candidate_type:              Optional[str]   = Field(None, max_length=16)
+
 
 def parse_user_agent(ua: Optional[str]) -> tuple[str, str, str]:
     """Derive a plain (device_type, device_os, browser) tuple from User-Agent."""
@@ -99,36 +114,99 @@ def parse_user_agent(ua: Optional[str]) -> tuple[str, str, str]:
     return (device_type, device_os, browser)
 
 
+def classify_stream_issue(payload: MetricsPayload, stream_mode: str) -> str:
+    """
+    Distinguish root causes accurately without conflating network problems
+    with playback/decoder overload or HLS buffering.
+    """
+    if payload.is_paused:
+        return "healthy"
+
+    loss = float(payload.packet_loss_pct or 0.0)
+    retx = int(payload.retransmissions_delta or 0)
+    rtt = float(payload.rtt_ms or 0.0)
+    jitter = float(payload.jitter_ms or 0.0)
+    jb_delay = float(payload.jitter_buffer_delay_ms or 0.0)
+    dropped_delta = int(payload.dropped_frames_delta or 0)
+    freeze_cnt = int(payload.freeze_count_delta or 0)
+    freeze_ms = float(payload.freeze_duration_ms or 0.0)
+    bitrate = float(payload.bitrate_kbps or 0.0)
+    dl_speed = float(payload.dl_speed_kbps or 0.0)
+    avail_out = float(payload.available_outgoing_bitrate_kbps or 0.0)
+    buf_s = float(payload.buffer_duration_s or 0.0)
+    buf_ms = float(payload.buffering_duration_ms or 0.0)
+
+    if stream_mode == "live-webrtc":
+        if payload.is_buffering and bitrate <= 0.0:
+            return "disconnection"
+        if loss >= 2.0 or (retx >= 15 and loss >= 0.8):
+            return "network_packet_loss"
+        if jb_delay >= 250.0 or (jitter >= 40.0 and jb_delay >= 150.0):
+            return "jitter_buffer_growth"
+        if (dropped_delta >= 8 or freeze_cnt >= 2 or freeze_ms >= 500.0) and bitrate > 0 and loss < 1.5 and jitter < 30.0:
+            return "decoder_overload"
+        if (0 < avail_out < 450.0) or (0 < bitrate < 250.0 and loss < 1.5):
+            return "insufficient_bandwidth"
+        if payload.is_buffering or buf_ms >= 400.0:
+            if payload.frames_received_delta == 0 and loss < 1.0:
+                return "encoder_congestion"
+            return "disconnection"
+        if rtt >= 350.0:
+            return "jitter_buffer_growth"
+        return "healthy"
+
+    # VOD or Live HLS
+    if dl_speed > 0 and bitrate > 0 and dl_speed < bitrate * 1.15:
+        return "insufficient_bandwidth"
+    if payload.is_buffering or buf_ms >= 400.0 or buf_s < 1.5:
+        return "hls_buffering"
+    return "healthy"
+
+
 def _evaluate_live_webrtc(payload: MetricsPayload) -> tuple[int, float, str]:
     """
     Evaluate real-time WebRTC live stream health without misapplying the VOD
     HLS buffer ML model (WebRTC uses sub-second jitter buffers).
     """
+    if payload.is_paused:
+        return 0, 0.02, "live-monitor"
+
     if payload.is_buffering:
         return 1, 0.90, "live-monitor"
 
     score = 0.05
     loss = float(payload.packet_loss_pct or 0.0)
     rtt = float(payload.rtt_ms or 0.0)
+    jitter = float(payload.jitter_ms or 0.0)
+    jb_delay = float(payload.jitter_buffer_delay_ms or 0.0)
     bitrate = float(payload.bitrate_kbps or 0.0)
-    dropped = int(payload.dropped_frames or 0)
+    dropped_delta = int(payload.dropped_frames_delta or 0)
+    freeze_cnt = int(payload.freeze_count_delta or 0)
+    freeze_ms = float(payload.freeze_duration_ms or 0.0)
 
     if loss >= 5.0:
         score += 0.65
     elif loss >= 2.0:
         score += 0.35
-    elif loss >= 0.5:
-        score += 0.12
+    elif loss >= 0.8:
+        score += 0.14
 
     if rtt >= 450:
         score += 0.25
     elif rtt >= 250:
         score += 0.12
 
+    if jb_delay >= 300 or jitter >= 45:
+        score += 0.28
+    elif jb_delay >= 180 or jitter >= 25:
+        score += 0.14
+
     if 0 < bitrate < 250:
         score += 0.20
 
-    if dropped >= 30:
+    if dropped_delta >= 12 or freeze_cnt >= 2 or freeze_ms >= 600:
+        score += 0.35
+    elif dropped_delta >= 5 or freeze_cnt >= 1:
         score += 0.15
 
     score = round(min(score, 0.99), 4)
@@ -161,6 +239,8 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
     ice_path = (payload.ice_path or "").strip() or None
     resolution = (payload.resolution or "").strip() or None
     cache_status = (payload.cache_status or "").strip().upper() or None
+    ice_cand_type = (payload.ice_candidate_type or "").strip().lower() or None
+    diagnosis_code = classify_stream_issue(payload, stream_mode)
 
     with get_connection() as conn:
         existing = conn.execute(
@@ -172,8 +252,8 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
                 """INSERT INTO sessions
                    (session_id, video_id, video_title, stream_mode, device_type,
                     device_os, browser, delivery_method, ice_path, resolution,
-                    last_cache_status, is_paused)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    last_cache_status, is_paused, ice_candidate_type, diagnosis_code)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     sid,
                     vid,
@@ -187,6 +267,8 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
                     resolution,
                     cache_status,
                     1 if payload.is_paused else 0,
+                    ice_cand_type,
+                    diagnosis_code,
                 ),
             )
         else:
@@ -204,7 +286,9 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
                        ice_path = COALESCE(?, ice_path),
                        resolution = COALESCE(?, resolution),
                        last_cache_status = COALESCE(?, last_cache_status),
-                       is_paused = ?
+                       is_paused = ?,
+                       ice_candidate_type = COALESCE(?, ice_candidate_type),
+                       diagnosis_code = ?
                    WHERE session_id = ?""",
                 (
                     vid,
@@ -218,6 +302,8 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
                     resolution,
                     cache_status,
                     1 if payload.is_paused else 0,
+                    ice_cand_type,
+                    diagnosis_code,
                     sid,
                 ),
             )
@@ -230,6 +316,10 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
             "dl_time_ms": float(payload.rtt_ms or 0),
             "buffer_trend": 0.0,
             "packet_loss_pct": float(payload.packet_loss_pct or 0),
+            "jitter_ms": float(payload.jitter_ms or 0),
+            "jitter_buffer_delay_ms": float(payload.jitter_buffer_delay_ms or 0),
+            "dropped_frames_delta": int(payload.dropped_frames_delta or 0),
+            "freeze_count_delta": int(payload.freeze_count_delta or 0),
         }
         label, risk_score, source = _evaluate_live_webrtc(payload)
     else:
@@ -244,8 +334,12 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
                (session_id, recorded_at, playback_time_s, buffer_s, bitrate_kbps,
                 dl_speed_kbps, dl_time_ms, is_buffering, quality_level,
                 stream_mode, cache_status, resolution, packet_loss_pct,
-                rtt_ms, dropped_frames, is_paused)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                rtt_ms, dropped_frames, is_paused, jitter_ms, retransmissions_delta,
+                frames_received_delta, frames_decoded_delta, dropped_frames_delta,
+                freeze_count_delta, freeze_duration_ms, jitter_buffer_delay_ms,
+                available_outgoing_bitrate_kbps, outgoing_bitrate_kbps,
+                playback_latency_ms, buffering_duration_ms, ice_candidate_type, diagnosis_code)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 sid,
                 recorded_at,
@@ -263,6 +357,20 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
                 payload.rtt_ms,
                 payload.dropped_frames,
                 1 if payload.is_paused else 0,
+                payload.jitter_ms,
+                payload.retransmissions_delta,
+                payload.frames_received_delta,
+                payload.frames_decoded_delta,
+                payload.dropped_frames_delta,
+                payload.freeze_count_delta,
+                payload.freeze_duration_ms,
+                payload.jitter_buffer_delay_ms,
+                payload.available_outgoing_bitrate_kbps,
+                payload.outgoing_bitrate_kbps,
+                payload.playback_latency_ms,
+                payload.buffering_duration_ms,
+                ice_cand_type,
+                diagnosis_code,
             ),
         )
 
@@ -300,6 +408,7 @@ def process_ingest(payload: MetricsPayload, user_agent: Optional[str] = None) ->
         "warning": warning_active,
         "prediction_label": "HIGH" if label == 1 else "LOW",
         "prediction_source": source,
+        "diagnosis_code": diagnosis_code,
     }
 
 

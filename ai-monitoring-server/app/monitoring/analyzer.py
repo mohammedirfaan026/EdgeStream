@@ -272,6 +272,14 @@ def _assess_device(
     dl_speed_kbps = float(ev.get("dl_speed_kbps") or 0.0)
     packet_loss = ev.get("packet_loss_pct")
     rtt_ms = ev.get("rtt_ms")
+    jitter_ms = ev.get("jitter_ms")
+    jb_delay_ms = ev.get("jitter_buffer_delay_ms")
+    dropped_delta = ev.get("dropped_frames_delta")
+    freeze_cnt_delta = ev.get("freeze_count_delta")
+    freeze_ms = ev.get("freeze_duration_ms")
+    latency_ms = ev.get("playback_latency_ms")
+    retx_delta = ev.get("retransmissions_delta")
+    diagnosis_code = ev.get("diagnosis_code") or sess.get("diagnosis_code") or "healthy"
 
     risk_score = float(pred.get("risk_score")) if pred.get("risk_score") is not None else 0.0
     pred_label = int(pred.get("predicted_label")) if pred.get("predicted_label") is not None else 0
@@ -335,10 +343,43 @@ def _assess_device(
     elif is_live_webrtc:
         loss_val = float(packet_loss or 0.0)
         rtt_val = float(rtt_ms or 0.0)
-        if loss_val >= 5.0 or pred_label == 1:
+        jitter_val = float(jitter_ms or 0.0)
+        jb_val = float(jb_delay_ms or 0.0)
+        drop_val = int(dropped_delta or 0)
+        freeze_val = int(freeze_cnt_delta or 0)
+
+        if diagnosis_code == "decoder_overload":
+            status = "trouble"
+            status_label = "Decoder Overload"
+            explanation = (
+                f"Device decoder dropped {drop_val} frames"
+                + (f" ({freeze_val} freezes)" if freeze_val > 0 else "")
+                + f" with low network loss ({loss_val:.1f}%)."
+            )
+        elif diagnosis_code == "network_packet_loss" or loss_val >= 5.0:
+            status = "trouble" if (loss_val >= 5.0 or pred_label == 1) else "watch"
+            status_label = "Packet Loss"
+            retx_txt = f" ({int(retx_delta)} retransmits)" if retx_delta else ""
+            explanation = f"Network packet loss is {loss_val:.1f}%{retx_txt}, causing stream instability."
+        elif diagnosis_code == "jitter_buffer_growth":
+            status = "trouble" if (jb_val >= 350.0 or pred_label == 1) else "watch"
+            status_label = "High Jitter"
+            explanation = (
+                f"Jitter buffer grew to {round(jb_val)}ms "
+                f"(jitter {jitter_val:.1f}ms, RTT {round(rtt_val)}ms), increasing live latency."
+            )
+        elif diagnosis_code == "insufficient_bandwidth":
+            status = "trouble" if pred_label == 1 else "watch"
+            status_label = "Low Bandwidth"
+            explanation = f"Incoming bitrate dropped to {_format_speed(bitrate_kbps)} due to limited bandwidth."
+        elif diagnosis_code == "encoder_congestion":
+            status = "watch"
+            status_label = "Encoder Slow"
+            explanation = "Upstream broadcaster encoder is delivering fewer frames while network loss remains low."
+        elif pred_label == 1:
             status = "trouble"
             status_label = "Poor Connection"
-            explanation = f"Live video is losing data ({loss_val:.1f}% packet loss) and may stutter."
+            explanation = f"Live video is experiencing instability (loss {loss_val:.1f}%, RTT {round(rtt_val)}ms)."
         elif loss_val >= 2.0 or rtt_val >= 350.0:
             status = "watch"
             status_label = "Watch Closely"
@@ -414,6 +455,15 @@ def _assess_device(
         "buffering_count": buf_count,
         "packet_loss_pct": round(float(packet_loss), 1) if packet_loss is not None else None,
         "rtt_ms": round(float(rtt_ms)) if rtt_ms is not None else None,
+        "jitter_ms": round(float(jitter_ms), 1) if jitter_ms is not None else None,
+        "jitter_buffer_delay_ms": round(float(jb_delay_ms)) if jb_delay_ms is not None else None,
+        "dropped_frames_delta": int(dropped_delta) if dropped_delta is not None else None,
+        "freeze_count_delta": int(freeze_cnt_delta) if freeze_cnt_delta is not None else None,
+        "freeze_duration_ms": round(float(freeze_ms)) if freeze_ms is not None else None,
+        "playback_latency_ms": round(float(latency_ms)) if latency_ms is not None else None,
+        "retransmissions_delta": int(retx_delta) if retx_delta is not None else None,
+        "ice_candidate_type": ev.get("ice_candidate_type") or sess.get("ice_candidate_type"),
+        "diagnosis_code": diagnosis_code,
         "watch_duration_s": _compute_duration_s(sess.get("started_at"), sess.get("last_seen")),
         "started_at": normalize_utc_iso(sess.get("started_at")),
         "last_seen": normalize_utc_iso(sess.get("last_seen")),

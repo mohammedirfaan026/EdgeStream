@@ -94,9 +94,94 @@ function getApiBase() {
   return window.location.origin;
 }
 
-function shouldUseHttpsForPublicLive() {
-  if (window.EDGESTREAM_CONFIG?.liveTransport === "hls") return true;
-  return window.location.hostname.endsWith(".vercel.app");
+function normalizeTransportName(raw) {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "webrtc" || val === "hls" || val === "auto") return val;
+  return "";
+}
+
+/**
+ * Explicit transport selection policy:
+ *  - Priority: query (?transport=) > EDGESTREAM_CONFIG.liveTransport > server config > default ('webrtc')
+ *  - Never chooses HLS solely based on hostname (e.g. .vercel.app)
+ *  - Prevents WebRTC <-> HLS oscillation loops via per-session fallback tracking
+ */
+function resolveLiveTransportPolicy(opts = {}) {
+  const queryTransport = normalizeTransportName(
+    opts.queryTransport !== undefined ? opts.queryTransport : params.get("transport")
+  );
+  const configTransport = normalizeTransportName(
+    opts.configTransport !== undefined ? opts.configTransport : window.EDGESTREAM_CONFIG?.liveTransport
+  );
+  const serverTransport = normalizeTransportName(opts.serverTransport);
+  const explicit = queryTransport || configTransport || "";
+  const chosen = explicit || serverTransport || "webrtc";
+  const primary = chosen === "hls" ? "hls" : "webrtc";
+  const allowFallback = opts.allowFallback !== undefined ? Boolean(opts.allowFallback) : true;
+  return { primary, explicit: Boolean(explicit), allowFallback };
+}
+
+window.resolveLiveTransportPolicy = resolveLiveTransportPolicy;
+
+let clientConfigCache = null;
+
+async function loadClientConfig() {
+  if (clientConfigCache) return clientConfigCache;
+  try {
+    const res = await fetch(`${activeBaseUrl}/config/client`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (res.ok) {
+      clientConfigCache = await res.json();
+      return clientConfigCache;
+    }
+  } catch (_) {}
+  return {};
+}
+
+function resolveLiveSignalingBase(cfg) {
+  const edgeUrl = String(cfg?.edge_url || "").trim().replace(/\/+$/, "");
+  if (edgeUrl && (window.location.protocol !== "https:" || edgeUrl.startsWith("https://"))) {
+    return edgeUrl;
+  }
+  return activeBaseUrl;
+}
+
+const sessionTransportState = {
+  sessionId: null,
+  triedWebRtc: false,
+  triedHls: false,
+  locked: null,
+};
+
+function resetSessionTransportState(sessionId = null) {
+  sessionTransportState.sessionId = sessionId;
+  sessionTransportState.triedWebRtc = false;
+  sessionTransportState.triedHls = false;
+  sessionTransportState.locked = null;
+}
+
+function recordFragThroughput(data) {
+  const stats = data.frag?.stats;
+  if (!stats) return;
+  const bytes = stats.loaded || stats.total || 0;
+  let durationMs = 0;
+  if (stats.loading && typeof stats.loading.end === "number") {
+    const startRef =
+      typeof stats.loading.first === "number" && stats.loading.first > 0
+        ? stats.loading.first
+        : stats.loading.start;
+    if (typeof startRef === "number" && stats.loading.end > startRef) {
+      durationMs = stats.loading.end - startRef;
+    }
+  } else if (typeof stats.tload === "number" && typeof stats.tfirst === "number" && stats.tload > stats.tfirst) {
+    durationMs = stats.tload - stats.tfirst;
+  }
+  if (bytes > 0 && durationMs > 0) {
+    window.edgeStream.lastFragDuration = durationMs;
+    window.edgeStream.lastFragSpeed = (bytes * 8) / durationMs;
+  }
 }
 
 function createSessionId() {
@@ -123,6 +208,9 @@ window.edgeStream = {
   lastCacheStatus: null,
   pendingCacheHits: 0,
   pendingCacheMisses: 0,
+  liveLatencyMs: null,
+  bufferingStartedAt: null,
+  accumulatedBufferingMs: 0,
   warnDismissed: false,
 };
 
@@ -312,32 +400,39 @@ async function attemptLivePlay() {
 }
 
 function connectLiveHlsFallback(liveData, opts = {}) {
-  const allowWebRtcFallback = opts.allowWebRtcFallback !== false;
+  const sid = liveData?.session?.session_id || trackedLiveSessionId || null;
+  if (sessionTransportState.sessionId !== sid) {
+    resetSessionTransportState(sid);
+  }
+  sessionTransportState.triedHls = true;
+  const allowWebRtcFallback = Boolean(opts.allowWebRtcFallback) && !sessionTransportState.triedWebRtc;
+
   const streamPath = liveData?.session?.stream_path;
   if (!streamPath) {
-    failedLiveSessionId = liveData?.session?.session_id || trackedLiveSessionId || "missing";
+    failedLiveSessionId = sid || "missing";
     showStateOverlay("Live stream connection failed and no live stream path is available.");
     return;
   }
 
   teardownWebRtc();
-  connectedLiveSessionId = liveData.session?.session_id || null;
+  connectedLiveSessionId = sid;
   liveHlsActive = true;
   window.edgeStream.liveHlsActive = true;
+  window.edgeStream.icePath = null;
 
-  const hlsUrl = `${activeBaseUrl}/live-hls/${encodeURIComponent(streamPath)}/index.m3u8`;
-  const isVercelProxy = window.location.hostname.endsWith(".vercel.app");
+  const hlsBase = resolveLiveSignalingBase(clientConfigCache);
+  const hlsUrl = `${hlsBase}/live-hls/${encodeURIComponent(streamPath)}/index.m3u8`;
 
   errorOverlay.hidden = true;
-  showSpinner("Loading live video...");
+  showSpinner("Loading live video (HLS fallback)...");
   setHealthChip("idle", "Connecting");
   statBufferLabel.textContent = "Stream mode";
-  statBuffer.textContent = "HTTPS Live Stream";
-  statCache.textContent = "HTTPS Live Stream";
+  statBuffer.textContent = "Live HLS Fallback";
+  statCache.textContent = "Live HLS (Edge)";
 
   let hlsRetryCount = 0;
   let mediaRecovered = false;
-  const maxRetries = 6;
+  const maxRetries = 4;
 
   const failLiveHls = () => {
     if (!liveHlsActive) return;
@@ -347,10 +442,12 @@ function connectLiveHlsFallback(liveData, opts = {}) {
       clearTimeout(liveFrameTimer);
       liveFrameTimer = null;
     }
-    if (allowWebRtcFallback && liveData.whep_url) {
+    if (allowWebRtcFallback && liveData.whep_url && !sessionTransportState.triedWebRtc) {
+      sessionTransportState.locked = "webrtc";
       connectWebRtcViewer(liveData, { allowHlsFallback: false });
       return;
     }
+    sessionTransportState.locked = "failed";
     failedLiveSessionId = connectedLiveSessionId;
     setHealthChip("issue", "Disconnected");
     showStateOverlay("Live stream playback failed. Please confirm the broadcaster camera is active and try again.");
@@ -360,28 +457,37 @@ function connectLiveHlsFallback(liveData, opts = {}) {
   liveFrameTimer = setTimeout(() => {
     if (!liveHlsActive) return;
     if (videoEl.readyState < 2 && autoplayOverlay.hidden) {
-      if (allowWebRtcFallback && liveData.whep_url) {
+      if (allowWebRtcFallback && liveData.whep_url && !sessionTransportState.triedWebRtc) {
         connectWebRtcViewer(liveData, { allowHlsFallback: false });
       } else {
         failLiveHls();
       }
     }
-  }, 16000);
+  }, 14000);
 
   if (typeof Hls !== "undefined" && Hls.isSupported()) {
+    // MediaMTX uses fMP4 1s segments with a 7-segment playlist window (no LL-HLS parts).
+    // Keep sync target and max buffer strictly inside the 7s window to avoid 404 stalls.
     const hls = new Hls({
-      lowLatencyMode: !isVercelProxy,
-      liveSyncDurationCount: 3,
-      liveMaxLatencyDurationCount: 10,
-      maxBufferLength: 12,
+      lowLatencyMode: false,
+      liveSyncDurationCount: 2,
+      liveMaxLatencyDurationCount: 5,
+      liveDurationInfinity: true,
+      maxBufferLength: 6,
+      maxMaxBufferLength: 10,
+      backBufferLength: 4,
+      maxBufferHole: 0.5,
+      nudgeOffset: 0.15,
+      nudgeMaxRetry: 5,
       enableWorker: true,
-      manifestLoadingMaxRetry: 8,
-      manifestLoadingRetryDelay: 1000,
-      manifestLoadingMaxRetryTimeout: 12000,
-      levelLoadingMaxRetry: 8,
-      levelLoadingRetryDelay: 1000,
-      fragLoadingMaxRetry: 8,
-      fragLoadingRetryDelay: 1000,
+      manifestLoadingMaxRetry: 4,
+      manifestLoadingRetryDelay: 800,
+      manifestLoadingMaxRetryTimeout: 8000,
+      levelLoadingMaxRetry: 4,
+      levelLoadingRetryDelay: 800,
+      fragLoadingMaxRetry: 4,
+      fragLoadingRetryDelay: 800,
+      fragLoadingMaxRetryTimeout: 10000,
     });
     window.edgeStream.hls = hls;
     hls.loadSource(hlsUrl);
@@ -390,6 +496,15 @@ function connectLiveHlsFallback(liveData, opts = {}) {
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
       showSpinner("Starting live video...");
       attemptLivePlay();
+    });
+
+    hls.on(Hls.Events.FRAG_LOADED, (_ev, data) => {
+      recordFragThroughput(data);
+      if (typeof hls.latency === "number" && Number.isFinite(hls.latency)) {
+        window.edgeStream.liveLatencyMs = Math.round(hls.latency * 1000);
+      } else if (typeof hls.liveSyncPosition === "number" && Number.isFinite(videoEl.currentTime)) {
+        window.edgeStream.liveLatencyMs = Math.max(0, Math.round((hls.liveSyncPosition - videoEl.currentTime) * 1000));
+      }
     });
 
     hls.on(Hls.Events.ERROR, (_ev, data) => {
@@ -403,12 +518,13 @@ function connectLiveHlsFallback(liveData, opts = {}) {
 
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR && hlsRetryCount < maxRetries) {
         hlsRetryCount += 1;
+        const backoffMs = Math.min(5000, 1000 * Math.pow(2, hlsRetryCount - 1));
         showSpinner(`Preparing live stream (${hlsRetryCount}/${maxRetries})...`);
         liveRetryTimer = setTimeout(() => {
           if (!liveHlsActive || window.edgeStream.hls !== hls) return;
           hls.loadSource(hlsUrl);
           hls.startLoad();
-        }, 2000);
+        }, backoffMs);
         return;
       }
 
@@ -428,10 +544,11 @@ function connectLiveHlsFallback(liveData, opts = {}) {
     };
     const onNativeError = () => {
       if (!liveHlsActive) return;
-      if (nativeRetries < 5) {
+      if (nativeRetries < 4) {
         nativeRetries += 1;
-        showSpinner(`Preparing live stream (${nativeRetries}/5)...`);
-        liveRetryTimer = setTimeout(startNative, 2000);
+        const backoffMs = Math.min(5000, 1000 * Math.pow(2, nativeRetries - 1));
+        showSpinner(`Preparing live stream (${nativeRetries}/4)...`);
+        liveRetryTimer = setTimeout(startNative, backoffMs);
         return;
       }
       failLiveHls();
@@ -469,29 +586,39 @@ function applyLiveMetadata(session) {
 }
 
 async function connectWebRtcViewer(liveData, opts = {}) {
-  const allowHlsFallback = opts.allowHlsFallback !== false;
+  const sid = liveData?.session?.session_id || trackedLiveSessionId || null;
+  if (sessionTransportState.sessionId !== sid) {
+    resetSessionTransportState(sid);
+  }
+  sessionTransportState.triedWebRtc = true;
+  const allowHlsFallback = opts.allowHlsFallback !== false && !sessionTransportState.triedHls;
+
   teardownWebRtc();
   errorOverlay.hidden = true;
-  showSpinner("Connecting to live stream...");
+  showSpinner("Connecting to live stream (WebRTC)...");
   setHealthChip("idle", "Connecting");
   statCache.textContent = "Connecting...";
 
   const handleFailure = () => {
-    if (allowHlsFallback && !liveHlsActive) {
+    if (allowHlsFallback && !liveHlsActive && !sessionTransportState.triedHls) {
+      sessionTransportState.locked = "hls";
       connectLiveHlsFallback(liveData, { allowWebRtcFallback: false });
       return;
     }
     teardownWebRtc();
-    failedLiveSessionId = liveData.session?.session_id || trackedLiveSessionId;
+    sessionTransportState.locked = "failed";
+    failedLiveSessionId = sid;
     setHealthChip("issue", "Disconnected");
     showStateOverlay("Could not connect to the live stream. Check network connectivity and try again.");
   };
 
+  const signalingBase = resolveLiveSignalingBase(clientConfigCache);
   const client = new window.EdgeStreamWebRtcClient({
-    url: new URL(liveData.whep_url, activeBaseUrl).toString(),
+    url: new URL(liveData.whep_url, signalingBase).toString(),
     direction: "read",
     iceServers: liveData.ice_servers || [],
     videoEl,
+    jitterBufferTargetMs: 120,
     onStateChange: async (state) => {
       if (state === "connected") {
         if (webrtcFallbackTimer) {
@@ -503,15 +630,15 @@ async function connectWebRtcViewer(liveData, opts = {}) {
         attemptLivePlay();
       } else if (state === "failed") {
         handleFailure();
-      } else if (state === "disconnected") {
+      } else if (state === "disconnected" || state === "reconnecting") {
         setHealthChip("watch", "Reconnecting");
-        showSpinner("Live connection interrupted...");
+        showSpinner(state === "reconnecting" ? "Reconnecting WebRTC stream..." : "Live connection interrupted...");
       }
     },
     onIcePath: (kind) => {
-      const label = kind === "relay" ? "Relay Server" : (kind === "stun" ? "Assisted Peer" : "Direct Peer");
+      const label = kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN Peer" : "Direct Peer");
       window.edgeStream.icePath = label;
-      statCache.textContent = `Live (${label})`;
+      statCache.textContent = `WebRTC (${label})`;
     },
     onError: () => {
       if (!liveHlsActive && (!window.edgeStream.webrtc || window.edgeStream.webrtc.pc?.connectionState === "failed")) {
@@ -521,7 +648,7 @@ async function connectWebRtcViewer(liveData, opts = {}) {
   });
 
   window.edgeStream.webrtc = client;
-  connectedLiveSessionId = liveData.session?.session_id || null;
+  connectedLiveSessionId = sid;
   webrtcFallbackTimer = setTimeout(() => {
     if (!liveHlsActive && window.edgeStream.webrtc === client && client.pc?.connectionState !== "connected") {
       handleFailure();
@@ -534,18 +661,47 @@ async function connectWebRtcViewer(liveData, opts = {}) {
   }
 }
 
+async function startSelectedLiveTransport(liveData) {
+  const sid = liveData?.session?.session_id || trackedLiveSessionId || null;
+  if (sessionTransportState.sessionId !== sid) {
+    resetSessionTransportState(sid);
+  }
+  if (sessionTransportState.locked === "hls") {
+    connectLiveHlsFallback(liveData, { allowWebRtcFallback: false });
+    return;
+  }
+  if (sessionTransportState.locked === "webrtc") {
+    await connectWebRtcViewer(liveData, { allowHlsFallback: false });
+    return;
+  }
+
+  const cfg = await loadClientConfig();
+  const policy = resolveLiveTransportPolicy({
+    serverTransport: cfg?.live_transport,
+  });
+
+  if (policy.primary === "hls" && (typeof Hls !== "undefined" && Hls.isSupported() || videoEl.canPlayType("application/vnd.apple.mpegurl"))) {
+    connectLiveHlsFallback(liveData, { allowWebRtcFallback: policy.allowFallback && !policy.explicit });
+  } else {
+    await connectWebRtcViewer(liveData, { allowHlsFallback: policy.allowFallback });
+  }
+}
+
 async function initLivePlayer() {
   failedLiveSessionId = null;
+  resetSessionTransportState(trackedLiveSessionId);
   configureLiveUi();
   errorOverlay.hidden = true;
   showSpinner("Checking live stream...");
 
   if (livePollInterval) clearInterval(livePollInterval);
 
-  let state;
-  try {
-    state = await fetchLiveState();
-  } catch (_) {
+  const [state] = await Promise.all([
+    fetchLiveState().catch(() => null),
+    loadClientConfig().catch(() => ({})),
+  ]);
+
+  if (!state) {
     setHealthChip("issue", "Offline");
     showStateOverlay("Could not reach the server to check live broadcast status.");
     return;
@@ -554,12 +710,7 @@ async function initLivePlayer() {
   if (state.active && state.session) {
     applyLiveMetadata(state.session);
     if (state.status === "live") {
-      if (shouldUseHttpsForPublicLive() &&
-          (Hls.isSupported() || videoEl.canPlayType("application/vnd.apple.mpegurl"))) {
-        connectLiveHlsFallback(state, { allowWebRtcFallback: true });
-      } else {
-        await connectWebRtcViewer(state, { allowHlsFallback: true });
-      }
+      await startSelectedLiveTransport(state);
     } else if (state.status === "starting") {
       showSpinner("Waiting for broadcaster camera...");
       setHealthChip("watch", "Starting");
@@ -596,12 +747,7 @@ async function initLivePlayer() {
           failedLiveSessionId !== sid &&
           ((!window.edgeStream.webrtc && !liveHlsActive) || connectedLiveSessionId !== sid)
         ) {
-          if (shouldUseHttpsForPublicLive() &&
-              (Hls.isSupported() || videoEl.canPlayType("application/vnd.apple.mpegurl"))) {
-            connectLiveHlsFallback(latest, { allowWebRtcFallback: true });
-          } else {
-            await connectWebRtcViewer(latest, { allowHlsFallback: true });
-          }
+          await startSelectedLiveTransport(latest);
         } else if (latest.status === "starting" && !window.edgeStream.webrtc && !liveHlsActive) {
           errorOverlay.hidden = true;
           showSpinner("Waiting for broadcaster camera...");
@@ -710,13 +856,7 @@ async function initVodPlayer() {
   });
 
   hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
-    const stats = data.frag?.stats;
-    if (stats && stats.loaded && stats.tload > stats.tfirst) {
-      const durationMs = stats.tload - stats.tfirst;
-      const bytes = stats.loaded;
-      window.edgeStream.lastFragDuration = durationMs;
-      window.edgeStream.lastFragSpeed = (bytes * 8) / durationMs;
-    }
+    recordFragThroughput(data);
 
     try {
       const xhr = data.networkDetails;
@@ -799,6 +939,10 @@ videoEl.addEventListener("playing", () => {
     clearTimeout(liveFrameTimer);
     liveFrameTimer = null;
   }
+  if (window.edgeStream.bufferingStartedAt !== null) {
+    window.edgeStream.accumulatedBufferingMs += Math.max(0, Date.now() - window.edgeStream.bufferingStartedAt);
+    window.edgeStream.bufferingStartedAt = null;
+  }
   hideSpinner();
   replayOverlay.hidden = true;
   autoplayOverlay.hidden = true;
@@ -806,6 +950,9 @@ videoEl.addEventListener("playing", () => {
   updatePlayButton();
 });
 videoEl.addEventListener("waiting", () => {
+  if (window.edgeStream.bufferingStartedAt === null && !videoEl.paused) {
+    window.edgeStream.bufferingStartedAt = Date.now();
+  }
   if (mode === "vod") {
     showSpinner("Buffering...");
     setHealthChip("watch", "Buffering");

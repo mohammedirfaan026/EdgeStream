@@ -129,6 +129,8 @@ def init_db() -> None:
                 "resolution": "TEXT",
                 "last_cache_status": "TEXT",
                 "is_paused": "INTEGER DEFAULT 0",
+                "ice_candidate_type": "TEXT",
+                "diagnosis_code": "TEXT",
             },
         )
         _ensure_columns(
@@ -142,5 +144,19 @@ def init_db() -> None:
                 "rtt_ms": "REAL",
                 "dropped_frames": "INTEGER",
                 "is_paused": "INTEGER DEFAULT 0",
+                "jitter_ms": "REAL",
+                "retransmissions_delta": "INTEGER",
+                "frames_received_delta": "INTEGER",
+                "frames_decoded_delta": "INTEGER",
+                "dropped_frames_delta": "INTEGER",
+                "freeze_count_delta": "INTEGER",
+                "freeze_duration_ms": "REAL",
+                "jitter_buffer_delay_ms": "REAL",
+                "available_outgoing_bitrate_kbps": "REAL",
+                "outgoing_bitrate_kbps": "REAL",
+                "playback_latency_ms": "REAL",
+                "buffering_duration_ms": "REAL",
+                "ice_candidate_type": "TEXT",
+                "diagnosis_code": "TEXT",
             },
         )

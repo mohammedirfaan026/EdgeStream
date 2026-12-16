@@ -454,6 +454,15 @@
             <label for="live-desc">Description</label>
             <textarea id="live-desc" placeholder="Optional broadcast description" maxlength="1000"></textarea>
 
+            <label for="live-quality-profile">Capture &amp; Streaming Profile</label>
+            <select id="live-quality-profile" style="margin-bottom:0.5rem">
+              <option value="auto" selected>Auto Adaptive (Start 720p @ 30fps)</option>
+              <option value="720p">Fixed 720p HD (30 fps · up to 1.8 Mbps)</option>
+              <option value="540p">Fixed 540p (30 fps · up to 1.1 Mbps)</option>
+              <option value="480p">Fixed 480p SD (24 fps · up to 750 kbps)</option>
+              <option value="360p">Fixed 360p Low Bandwidth (20 fps · up to 450 kbps)</option>
+            </select>
+
             <div class="form-actions" style="flex-wrap:wrap">
               <button class="btn btn-secondary" type="button" id="preview-media-btn">Enable Camera &amp; Mic</button>
               <button class="btn" type="submit" id="start-live-btn">Start Broadcast</button>
@@ -478,6 +487,7 @@
           </div>
           <div class="live-status-row">
             <span id="live-session-info">No active live session.</span>
+            <span id="live-pub-stats" class="res-pill" style="display:none"></span>
           </div>
         </div>
       </div>
@@ -977,6 +987,7 @@
     const liveForm         = document.getElementById("live-form");
     const liveTitleInput   = document.getElementById("live-title");
     const liveDescInput    = document.getElementById("live-desc");
+    const liveQualitySelect = document.getElementById("live-quality-profile");
     const previewMediaBtn  = document.getElementById("preview-media-btn");
     const startLiveBtn     = document.getElementById("start-live-btn");
     const endLiveBtn       = document.getElementById("end-live-btn");
@@ -986,6 +997,15 @@
     const liveStateBadge   = document.getElementById("live-state-badge");
     const liveIceBadge     = document.getElementById("live-ice-badge");
     const liveSessionInfo  = document.getElementById("live-session-info");
+    const livePubStats     = document.getElementById("live-pub-stats");
+
+    const CAPTURE_PROFILES = {
+      auto:  { width: 1280, height: 720, fps: 30 },
+      "720p": { width: 1280, height: 720, fps: 30 },
+      "540p": { width: 960,  height: 540, fps: 30 },
+      "480p": { width: 854,  height: 480, fps: 24 },
+      "360p": { width: 640,  height: 360, fps: 20 },
+    };
 
     let localMediaStream = null;
     let whipClient = null;
@@ -1016,6 +1036,10 @@
         whipClient = null;
       }
       liveIceBadge.style.display = "none";
+      if (livePubStats) {
+        livePubStats.style.display = "none";
+        livePubStats.textContent = "";
+      }
     }
 
     function formatMediaError(err) {
@@ -1035,6 +1059,25 @@
       return err?.message || "Could not access camera and microphone.";
     }
 
+    function buildCaptureConstraints(profileKey) {
+      const prof = CAPTURE_PROFILES[profileKey] || CAPTURE_PROFILES.auto;
+      return {
+        video: {
+          width: { ideal: prof.width, max: 1280 },
+          height: { ideal: prof.height, max: 720 },
+          frameRate: { ideal: prof.fps, max: 30 },
+          facingMode: "user",
+        },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: { ideal: 1 },
+          sampleRate: { ideal: 48000 },
+        },
+      };
+    }
+
     async function ensureLocalMedia() {
       if (localMediaStream && localMediaStream.getTracks().some(t => t.readyState === "live")) {
         return localMediaStream;
@@ -1042,13 +1085,41 @@
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         throw new Error("Camera and microphone access require HTTPS (or localhost).");
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      const constraints = buildCaptureConstraints(liveQualitySelect?.value || "auto");
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        if (err?.name === "OverconstrainedError" || err?.name === "ConstraintNotSatisfiedError") {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: constraints.audio });
+        } else {
+          throw err;
+        }
+      }
+      const vTrack = stream.getVideoTracks()[0];
+      if (vTrack && "contentHint" in vTrack) {
+        try { vTrack.contentHint = "motion"; } catch (_) {}
+      }
       localMediaStream = stream;
       livePreview.srcObject = stream;
       livePlaceholder.style.display = "none";
       previewMediaBtn.textContent = "Disable Preview";
       return stream;
     }
+
+    liveQualitySelect?.addEventListener("change", async () => {
+      if (!localMediaStream || whipClient) return;
+      const vTrack = localMediaStream.getVideoTracks()[0];
+      if (!vTrack || typeof vTrack.applyConstraints !== "function") return;
+      const prof = CAPTURE_PROFILES[liveQualitySelect.value] || CAPTURE_PROFILES.auto;
+      try {
+        await vTrack.applyConstraints({
+          width: { ideal: prof.width, max: 1280 },
+          height: { ideal: prof.height, max: 720 },
+          frameRate: { ideal: prof.fps, max: 30 },
+        });
+      } catch (_) {}
+    });
 
     previewMediaBtn.addEventListener("click", async () => {
       hideBox(liveMsgBox);
@@ -1166,16 +1237,21 @@
           throw new Error("WebRTC client script failed to load. Hard-refresh or check Edge static files.");
         }
 
+        const selectedProfile = liveQualitySelect?.value || "auto";
         const client = new window.EdgeStreamWebRtcClient({
           url: new URL(startData.whip_url, ORIGIN).toString(),
           direction: "publish",
           token: startData.publish_token,
           iceServers: startData.ice_servers || [],
           stream,
+          qualityProfile: selectedProfile,
+          adaptiveBitrate: selectedProfile === "auto",
           onStateChange: async (state) => {
             if (state === "connected") {
               showBox(liveMsgBox, "Live broadcast connected and streaming!", "success");
               await refreshAdminLiveStatus();
+            } else if (state === "disconnected" || state === "reconnecting") {
+              showBox(liveMsgBox, "Connection hiccup detected — attempting automatic WebRTC recovery…", "warning");
             } else if (state === "failed") {
               showBox(liveMsgBox, "WebRTC publish connection failed. Check HTTPS/UDP/TURN configuration.", "error");
               await reportSessionFailure(activeLiveSessionId, "WebRTC ICE connection failed.");
@@ -1187,6 +1263,19 @@
           onIcePath: (kind) => {
             liveIceBadge.textContent = `ICE: ${kind === "relay" ? "TURN Relay" : (kind === "stun" ? "STUN" : "Direct")}`;
             liveIceBadge.style.display = "inline-block";
+          },
+          onPublishStats: (st) => {
+            if (!livePubStats) return;
+            const parts = [st.tier];
+            if (st.fps) parts.push(`${st.fps} fps`);
+            parts.push(st.sendBitrateKbps >= 1000
+              ? `${(st.sendBitrateKbps / 1000).toFixed(1)} Mbps`
+              : `${st.sendBitrateKbps} kbps`);
+            if (st.rttMs !== null) parts.push(`RTT ${st.rttMs}ms`);
+            if (st.lossPct > 0) parts.push(`Loss ${st.lossPct}%`);
+            if (st.limitation && st.limitation !== "none") parts.push(`Limit: ${st.limitation}`);
+            livePubStats.textContent = parts.join(" · ");
+            livePubStats.style.display = "inline-block";
           },
           onError: async (err) => {
             showBox(liveMsgBox, err.message || "WebRTC broadcast error.", "error");

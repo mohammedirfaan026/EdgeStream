@@ -29,7 +29,7 @@ Browser `getUserMedia()` (camera & microphone) and modern WebRTC require a **sec
 | `8189/udp`, `8189/tcp` | MediaMTX | WebRTC ICE media transport (host/UDP/TCP) |
 | `3478/udp`, `3478/tcp` | Coturn | STUN & TURN relay signaling/media |
 | `5349/tcp` | Coturn | TURNS (TURN over TLS, enabled automatically when `TLS_CERT_DIR` certs are present) |
-| `49152-49200/udp` | Coturn | TURN UDP media relay allocation range (`TURN_MIN_PORT`–`TURN_MAX_PORT`) |
+| `40000-40048/udp` | Coturn | TURN UDP media relay allocation range (`TURN_MIN_PORT`–`TURN_MAX_PORT`) |
 
 ### Kept Private (Never Exposed Through Nginx)
 
@@ -52,12 +52,13 @@ Key variables:
 - `PUBLIC_HOSTNAME`: Public HTTPS hostname (e.g. `stream.example.com`).
 - `TLS_CERT_DIR`: Host directory containing `fullchain.pem` and `privkey.pem`.
 - `ORIGIN_UPSTREAM`: `host.docker.internal:8000` (single-host) or `<origin-tailscale-ip>:8000` (multi-host).
-- `MEDIAMTX_API_BIND`: `127.0.0.1` (single-host) or Edge Tailscale IP (multi-host). Never `0.0.0.0` on a public interface.
+- `MEDIAMTX_API_BIND`: `127.0.0.1` (single-host) or Edge Tailscale IP (multi-host) for the private MediaMTX API (`9997`). Never `0.0.0.0` on a public interface.
+- `MEDIA_BIND`: `0.0.0.0` (or public/LAN interface IP) for WebRTC (`8189`) and Coturn (`3478`, `5349`, `40000-40048`) so external viewers can reach media ports without exposing `9997`.
 - `MEDIAMTX_API_URL` (on Origin): `http://127.0.0.1:9997` (single-host) or `http://<edge-tailscale-ip>:9997`.
-- `WEBRTC_ADDITIONAL_HOSTS`: Public IP and/or hostname advertised in MediaMTX WebRTC ICE candidates.
-- `TURN_HOST`, `TURN_REALM`, `TURN_EXTERNAL_IP`: Public hostname / IP for Coturn relay candidates.
+- `WEBRTC_ADDITIONAL_HOSTS`: Public IP and/or hostname advertised in MediaMTX WebRTC ICE candidates (with `WEBRTC_IPS_FROM_INTERFACES=no` so Docker bridge IPs are not advertised).
+- `TURN_HOST`, `TURN_REALM`, `TURN_EXTERNAL_IP`: Public hostname / reachable IP for Coturn relay candidates.
 - `TURN_SHARED_SECRET`: Random secret (`openssl rand -hex 32`) shared identically between `origin-server/.env` and `edge-server/.env` for time-limited HMAC-SHA1 TURN credentials.
-- `TURN_MIN_PORT` / `TURN_MAX_PORT`: UDP relay port range (`49152`–`49200`).
+- `TURN_MIN_PORT` / `TURN_MAX_PORT`: UDP relay port range (`40000`–`40048`, outside Windows' dynamic ephemeral reservation range).
 
 > **TURN Relay Behavior:** When direct peer-to-server WebRTC UDP connectivity fails (symmetric NAT, strict corporate/mobile firewalls), WebRTC falls back to relaying media through Coturn (`turn:` / `turns:`), which increases Edge bandwidth usage.
 
@@ -81,11 +82,14 @@ The Edge serves viewer assets from the repository's `viewer-frontend/` directory
 The catalogue, VOD, and live signaling requests continue through Nginx to Origin.
 
 The Compose stack also starts MediaMTX and coturn. Before starting it, create
-`edge-server/.env` with `MEDIAMTX_API_BIND` set to this Edge laptop's Tailscale
-IPv4 address and `TURN_SHARED_SECRET` set to the same secret used by the Origin.
-The MediaMTX API and WebRTC ports and coturn listener/relay ports bind to that
-Tailscale address. Windows reserves/uses ports in its dynamic UDP range, so the
-coturn relay range is configured as 40000-40048, outside that range. The coturn
+`edge-server/.env` with `MEDIAMTX_API_BIND` set to this Edge host's loopback or
+Tailscale IPv4 address (keeping `:9997` private), `MEDIA_BIND=0.0.0.0` (so WebRTC
+`:8189` and Coturn `:3478`/`:5349`/`40000-40048` accept viewer media), `TURN_EXTERNAL_IP`
+set to the reachable Edge IPv4 address, and `TURN_SHARED_SECRET` set to the same
+secret used by the Origin. Windows reserves/uses ports in its dynamic UDP range (`49152-65535`), so the
+coturn relay range is configured consistently as `40000-40048`, outside that range.
+
+> **Important Public Internet / Funnel Limitation:** Tailscale Funnel only proxies TCP/HTTPS (`443`) and does **not** forward WebRTC UDP (`8189/udp`) or Coturn UDP (`3478/udp`, `40000-40048/udp`). If Edge runs behind college Wi-Fi, home CGNAT, or a firewall that blocks inbound UDP, external non-Tailnet viewers (such as public Vercel visitors on cellular data) cannot establish direct or TURN-relayed UDP WebRTC connections and require either a publicly reachable VPS/VM hosting Edge (`nginx` + `mediamtx` + `coturn`) or a public TURN relay with UDP/TCP/TLS ports open. The coturn
 TLS listener and Nginx HTTPS listener use the Tailscale certificate files in
 `edge-server/certs`. Renew the certificate before it expires, then recreate the
 TLS services:

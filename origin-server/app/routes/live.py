@@ -124,6 +124,7 @@ def get_client_config():
     return JSONResponse(
         content={
             "webrtc_signaling_prefix": config.WEBRTC_SIGNALING_PREFIX,
+            "live_transport": config.LIVE_TRANSPORT,
             "ai_server_url": config.AI_SERVER_URL,
             "edge_url": config.EDGE_URL,
             "stun_urls": config.STUN_URLS,

@@ -394,6 +394,36 @@ class LiveApiIntegrationTests(unittest.TestCase):
             config.EDGE_URL = old_edge_url
             config.MEDIAMTX_API_URL = old_mtx_url
 
+    def test_client_config_live_transport_and_edge_infra_consistency(self):
+        old_transport = config.LIVE_TRANSPORT
+        try:
+            config.LIVE_TRANSPORT = "webrtc"
+            cfg = self.client.get("/config/client").json()
+            self.assertEqual(cfg["live_transport"], "webrtc")
+
+            config.LIVE_TRANSPORT = "hls"
+            cfg_hls = self.client.get("/config/client").json()
+            self.assertEqual(cfg_hls["live_transport"], "hls")
+        finally:
+            config.LIVE_TRANSPORT = old_transport
+
+        repo_root = Path(__file__).resolve().parents[2]
+        compose_txt = (repo_root / "edge-server" / "docker-compose.yml").read_text(encoding="utf-8")
+        env_example_txt = (repo_root / "edge-server" / ".env.example").read_text(encoding="utf-8")
+        mediamtx_txt = (repo_root / "edge-server" / "mediamtx.yml").read_text(encoding="utf-8")
+
+        # Separate control-plane bind vs media-plane bind, and external TURN IP uses TURN_EXTERNAL_IP
+        self.assertIn("${MEDIAMTX_API_BIND:-127.0.0.1}:${MEDIAMTX_API_PORT:-9997}:9997/tcp", compose_txt)
+        self.assertIn("${MEDIA_BIND:-0.0.0.0}:${WEBRTC_UDP_PORT:-8189}:8189/udp", compose_txt)
+        self.assertIn("--external-ip=${TURN_EXTERNAL_IP", compose_txt)
+        self.assertNotIn("--external-ip=${MEDIAMTX_API_BIND}", compose_txt)
+        # Consistent 40000-40048 Coturn relay range (avoids Windows dynamic UDP range)
+        self.assertIn("40000", compose_txt)
+        self.assertIn("40048", compose_txt)
+        self.assertIn("TURN_MIN_PORT=40000", env_example_txt)
+        self.assertIn("TURN_MAX_PORT=40048", env_example_txt)
+        self.assertIn("webrtcIPsFromInterfaces: no", mediamtx_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
